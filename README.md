@@ -154,7 +154,7 @@ Alternatively, choose **Generate Template Blueprint** in the dashboard, complete
 
 These tools execute shell commands on the machine where you run them. In particular, `cleanup` can remove packages, logs, and caches, and can apply system upgrades; the script manager can execute and publish scripts with the permissions you grant. Read the scripts, inspect generated blueprints, and understand the selected actions before running them with elevated privileges.
 
-This repository currently contains the two scripts described above and a minimal README; it does not include a separate installer, automated test suite, or dependency manifest.
+This repository contains the two scripts described above, a `.deb` packaging script (`build-deb.sh`), a GitHub Actions release workflow, and this README; it does not include an automated test suite.
 
 ## Contributing
 
