@@ -10,8 +10,8 @@
 
 | Tool | What it does | Best for |
 | --- | --- | --- |
-| [`manage-scripts`](./manage-scripts) | Interactive terminal dashboard for finding, running, editing, and publishing custom scripts; includes a blueprint wizard | Building and organizing a personal collection of command-line utilities |
-| [`cleanup`](./cleanup) | Guided five-step maintenance sequence with a preview mode | Clearing selected caches and unused packages, reviewing updates, and checking disk and memory status |
+| [`manage-scripts`](./manage-scripts) | Interactive terminal dashboard for finding, running, editing, and publishing custom scripts; includes a blueprint wizard ([detailed guide](./docs/manage-scripts.md)) | Building and organizing a personal collection of command-line utilities |
+| [`cleanup`](./cleanup) | Guided five-step maintenance sequence with a preview mode ([detailed guide](./docs/cleanup.md)) | Clearing selected caches and unused packages, reviewing updates, and checking disk and memory status |
 
 Both tools are Bash scripts with colorful terminal interfaces. You can install them system-wide from a `.deb` package (which installs to `/usr/bin`) or run them directly from a cloned repository.
 
