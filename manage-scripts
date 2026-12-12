@@ -2,14 +2,13 @@
 # SCRIPT ARCHITECT - Full-Screen Interactive CLI Script Manager
 
 APP_NAME="scriptsfororangeos"
-APP_VERSION="0.1.0"
+APP_VERSION="0.1.1"
 GITHUB_REPO="podcastmatt0285/scriptsforOrangeOS"
-PKG_BIN_DIR="/usr/bin"
+LIB_DIR="${PREFIX:-/usr}/lib/scriptsfororangeos"
 SCRIPT_DIR="/usr/local/bin"
 USER_BIN_DIR="$HOME/.local/bin"
 DRAFT_DIR="$HOME/.incomplete_scripts"
 SELF_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
-PACKAGED_SCRIPTS=("cleanup")
 SKIP_UPDATE_CHECK=0
 mkdir -p "$DRAFT_DIR"
 
@@ -126,23 +125,14 @@ fit_text() {
 # ==============================================================================
 get_live_scripts() {
     {
-        grep -l "CUSTOM_SCRIPT" "$USER_BIN_DIR"/* "$SCRIPT_DIR"/* 2>/dev/null | while read -r file; do
+        local pkg_scan_dir="$LIB_DIR"
+        [ ! -d "$pkg_scan_dir" ] && pkg_scan_dir="$SELF_DIR"
+
+        grep -l "CUSTOM_SCRIPT" "$USER_BIN_DIR"/* "$SCRIPT_DIR"/* "$pkg_scan_dir"/* 2>/dev/null | while read -r file; do
             local name
             name=$(basename "$file")
-            if [ -x "$file" ] && [ "$name" != "manage-scripts" ]; then
+            if [ -x "$file" ] && [ "$name" != "manage-scripts" ] && [ "$name" != "build-deb.sh" ]; then
                 echo "$name"
-            fi
-        done
-        local pkg_name
-        for pkg_name in "${PACKAGED_SCRIPTS[@]}"; do
-            local candidate=""
-            if [ -x "$PKG_BIN_DIR/$pkg_name" ]; then
-                candidate="$PKG_BIN_DIR/$pkg_name"
-            elif [ -x "$SELF_DIR/$pkg_name" ]; then
-                candidate="$SELF_DIR/$pkg_name"
-            fi
-            if [ -n "$candidate" ] && grep -q "CUSTOM_SCRIPT" "$candidate" 2>/dev/null; then
-                echo "$pkg_name"
             fi
         done
     } | sort -u
@@ -154,8 +144,8 @@ resolve_live_path() {
         echo "$USER_BIN_DIR/$name"
     elif [ -x "$SCRIPT_DIR/$name" ]; then
         echo "$SCRIPT_DIR/$name"
-    elif [ -x "$PKG_BIN_DIR/$name" ]; then
-        echo "$PKG_BIN_DIR/$name"
+    elif [ -x "$LIB_DIR/$name" ]; then
+        echo "$LIB_DIR/$name"
     elif [ -x "$SELF_DIR/$name" ]; then
         echo "$SELF_DIR/$name"
     else
@@ -165,7 +155,7 @@ resolve_live_path() {
 
 is_packaged_path() {
     local path="$1"
-    [[ "$path" == "$PKG_BIN_DIR/"* ]]
+    [[ "$path" == "$LIB_DIR/"* ]]
 }
 
 edit_live_script() {
@@ -175,7 +165,7 @@ edit_live_script() {
 
     leave_tui
     if is_packaged_path "$full_path"; then
-        echo -e "\n ${C_DRAFT}Note:${RESET} $full_path is package-managed (/usr/bin) and will be overwritten on updates."
+        echo -e "\n ${C_DRAFT}Note:${RESET} $full_path is package-managed ($LIB_DIR) and will be overwritten on updates."
         printf " Copy to %s/%s to customize? [y/N]: " "$USER_BIN_DIR" "$name"
         local reply
         read -r reply
@@ -215,6 +205,17 @@ get_script_args() {
     grep -i "^# ARGS:" "$path" 2>/dev/null | head -n 1 | sed 's/^# ARGS:[[:space:]]*//I'
 }
 
+exec_managed_script() {
+    local full_path="$1"
+    shift
+    leave_tui
+    clear
+    MANAGE_SCRIPTS_ACTIVE=1 "$full_path" "$@"
+    echo -e "\n${C_MUTED}Execution finished. Press Enter to return...${RESET}"
+    read -r
+    enter_tui
+}
+
 run_script_with_args() {
     local full_path="$1"
     local script_name
@@ -223,12 +224,7 @@ run_script_with_args() {
     args_str=$(get_script_args "$full_path")
 
     if [ -z "$args_str" ]; then
-        leave_tui
-        clear
-        "$full_path"
-        echo -e "\n${C_MUTED}Execution finished. Press Enter to return...${RESET}"
-        read -r
-        enter_tui
+        exec_managed_script "$full_path"
         return
     fi
 
@@ -318,12 +314,7 @@ run_script_with_args() {
         [ "${arg_enabled[$i]}" -eq 1 ] && chosen_args+=("${avail_args[$i]}")
     done
 
-    leave_tui
-    clear
-    "$full_path" "${chosen_args[@]}"
-    echo -e "\n${C_MUTED}Execution finished. Press Enter to return...${RESET}"
-    read -r
-    enter_tui
+    exec_managed_script "$full_path" "${chosen_args[@]}"
 }
 
 # ==============================================================================
@@ -393,7 +384,7 @@ generate_template_wizard() {
     fi
 
     local target_path="$DRAFT_DIR/$system_name"
-    if [ -e "$target_path" ] || [ -e "$USER_BIN_DIR/$system_name" ] || [ -e "$SCRIPT_DIR/$system_name" ] || [ -e "$PKG_BIN_DIR/$system_name" ]; then
+    if [ -e "$target_path" ] || [ -e "$USER_BIN_DIR/$system_name" ] || [ -e "$SCRIPT_DIR/$system_name" ] || [ -e "$LIB_DIR/$system_name" ]; then
         printf "\n%s  %s⚠ Warning: '%s' already exists.%s Overwrite draft? [y/N]: " "$margin" "$C_DRAFT" "$system_name" "$RESET"
         read -r confirm_overwrite
         if [[ ! "$confirm_overwrite" =~ ^[Yy]$ ]]; then

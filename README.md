@@ -21,11 +21,11 @@ Both tools are Bash scripts with colorful terminal interfaces. You can install t
 
 Start the manager to open its full-screen dashboard. It discovers **executable** scripts marked with the `CUSTOM_SCRIPT` header across three scopes:
 
-- `/usr/bin` — package-managed scripts installed by the `.deb` (such as `cleanup`)
+- `/usr/lib/scriptsfororangeos` (or `$PREFIX/lib/scriptsfororangeos` on Termux) — internal package-managed scripts installed by the `.deb` (such as `cleanup`)
 - `~/.local/bin` — user-level scripts and customizations
 - `/usr/local/bin` — local system-wide scripts
 
-The dashboard shows discovered scripts as **LIVE** and unfinished blueprints as **DRAFT**. Select an entry to inspect its description, path, size, and a source preview. From the control panel you can run a script, edit custom scripts in `nano`, copy a packaged `/usr/bin` script to `~/.local/bin` to customize it safely without being overwritten on package upgrades, view its full path, or publish a draft into `/usr/local/bin`.
+The dashboard shows discovered scripts as **LIVE** and unfinished blueprints as **DRAFT**. Select an entry to inspect its description, path, size, and a source preview. From the control panel you can run a script, edit custom scripts in `nano`, copy a packaged script to `~/.local/bin` to customize it safely without being overwritten on package upgrades, view its full path, or publish a draft into `/usr/local/bin`.
 
 The blueprint wizard creates drafts in `~/.incomplete_scripts`. It asks for a script name, short description, and optional command-line flags, then writes an executable Bash template with a header, color helpers, a dry-run helper, and a placeholder for your task-specific commands. Review and complete the generated script before publishing it.
 
@@ -83,12 +83,13 @@ Download the latest `.deb` from the [GitHub Releases](https://github.com/podcast
 sudo apt install ./scriptsfororangeos_*_all.deb
 ```
 
-Once installed, run either command from anywhere:
+Once installed, launch the dashboard from anywhere:
 
 ```bash
 manage-scripts
-cleanup
 ```
+
+Built-in internal scripts such as `cleanup` live in `/usr/lib/scriptsfororangeos` and are launched through `manage-scripts` (direct CLI execution is rejected).
 
 On startup, `manage-scripts` checks GitHub Releases for a newer `.deb` (using `curl` or `wget` with a short timeout) and prompts to download and install it via `sudo apt install -y` if an update is available. Pass `--no-update-check` to skip the check.
 
@@ -123,13 +124,13 @@ When run interactively without flags, `cleanup` opens its launch menu. Choose pr
 #### Install
 
 ```bash
-pkg install -y ncurses-utils curl && DEB_URL=$(curl -fsSL "https://api.github.com/repos/podcastmatt0285/scriptsforOrangeOS/releases/latest" | grep -m1 '"browser_download_url".*\.deb"' | cut -d '"' -f 4) && curl -fL "$DEB_URL" -o ~/orangeos.deb && dpkg-deb -x ~/orangeos.deb ~/orangeos_extract && mkdir -p ~/.local/bin && cp ~/orangeos_extract/usr/bin/manage-scripts ~/orangeos_extract/usr/bin/cleanup "$PREFIX/bin/" && cp "$PREFIX/bin/cleanup" ~/.local/bin/ && chmod +x "$PREFIX/bin/manage-scripts" "$PREFIX/bin/cleanup" ~/.local/bin/cleanup && rm -rf ~/orangeos_extract ~/orangeos.deb
+pkg install -y ncurses-utils curl && DEB_URL=$(curl -fsSL "https://api.github.com/repos/podcastmatt0285/scriptsforOrangeOS/releases/latest" | grep -m1 '"browser_download_url".*\.deb"' | cut -d '"' -f 4) && curl -fL "$DEB_URL" -o ~/orangeos.deb && dpkg-deb -x ~/orangeos.deb ~/orangeos_extract && mkdir -p "$PREFIX/lib/scriptsfororangeos" && cp ~/orangeos_extract/usr/bin/manage-scripts "$PREFIX/bin/" && cp ~/orangeos_extract/usr/lib/scriptsfororangeos/* "$PREFIX/lib/scriptsfororangeos/" && chmod +x "$PREFIX/bin/manage-scripts" "$PREFIX/lib/scriptsfororangeos/"* && rm -rf ~/orangeos_extract ~/orangeos.deb
 ```
 
 #### Update
 
 ```bash
-DEB_URL=$(curl -fsSL "https://api.github.com/repos/podcastmatt0285/scriptsforOrangeOS/releases/latest" | grep -m1 '"browser_download_url".*\.deb"' | cut -d '"' -f 4) && curl -fL "$DEB_URL" -o ~/orangeos.deb && dpkg-deb -x ~/orangeos.deb ~/orangeos_extract && cp ~/orangeos_extract/usr/bin/manage-scripts ~/orangeos_extract/usr/bin/cleanup "$PREFIX/bin/" && cp "$PREFIX/bin/cleanup" ~/.local/bin/ && chmod +x "$PREFIX/bin/manage-scripts" "$PREFIX/bin/cleanup" ~/.local/bin/cleanup && rm -rf ~/orangeos_extract ~/orangeos.deb
+DEB_URL=$(curl -fsSL "https://api.github.com/repos/podcastmatt0285/scriptsforOrangeOS/releases/latest" | grep -m1 '"browser_download_url".*\.deb"' | cut -d '"' -f 4) && curl -fL "$DEB_URL" -o ~/orangeos.deb && dpkg-deb -x ~/orangeos.deb ~/orangeos_extract && mkdir -p "$PREFIX/lib/scriptsfororangeos" && cp ~/orangeos_extract/usr/bin/manage-scripts "$PREFIX/bin/" && cp ~/orangeos_extract/usr/lib/scriptsfororangeos/* "$PREFIX/lib/scriptsfororangeos/" && chmod +x "$PREFIX/bin/manage-scripts" "$PREFIX/lib/scriptsfororangeos/"* && rm -rf ~/orangeos_extract ~/orangeos.deb
 ```
 
 ### Cleanup options

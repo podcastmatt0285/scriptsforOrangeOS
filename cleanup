@@ -4,6 +4,11 @@
 # ARGS: --dry-run --no-upgrade
 set -e
 
+if [ "${MANAGE_SCRIPTS_ACTIVE:-0}" != "1" ]; then
+    echo "Error: cleanup must be launched through manage-scripts." >&2
+    exit 1
+fi
+
 # ==============================================================================
 # CLI FLAGS
 # ==============================================================================

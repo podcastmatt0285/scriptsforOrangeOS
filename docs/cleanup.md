@@ -4,23 +4,13 @@ Guided five-step Debian/Ubuntu system maintenance and cleanup utility with a pas
 
 ## Usage
 
-```bash
-cleanup [--dry-run] [--no-upgrade] [--run] [--help]
-```
+`cleanup` is an internal script installed in `/usr/lib/scriptsfororangeos/cleanup` (or `$PREFIX/lib/scriptsfororangeos/cleanup` on Termux) and must be launched through `manage-scripts` (which sets `MANAGE_SCRIPTS_ACTIVE=1`). Direct CLI execution is rejected.
 
-Running `cleanup` with no arguments opens an interactive launch menu where you can choose between normal cleanup, dry-run preview, or skipping upgrades.
+When launched from `manage-scripts`, you can toggle these optional flags:
 
-### Options
-
-- `--dry-run`, `-n` — preview supported maintenance actions without modifying the system
-- `--no-upgrade` — clean caches, packages, and logs only; skip `apt` upgrades
-- `--run` — skip the interactive launch menu and run immediately (used by `manage-scripts`)
-- `--help`, `-h` — print usage information and exit
-
-Options can be combined, for example:
-
-```bash
-cleanup --dry-run --no-upgrade
+```text
+--dry-run, -n   Preview supported maintenance actions without modifying the system
+--no-upgrade    Clean caches, packages, and logs only; skip apt upgrades
 ```
 
 ## Five Maintenance Stages

@@ -8,7 +8,7 @@ Full-screen interactive terminal dashboard for discovering, running, editing, an
 
 | Scope | Path | Purpose | Editable in-place? |
 | --- | --- | --- | --- |
-| Packaged | `/usr/bin` | Package-managed scripts installed by `.deb` (such as `cleanup`) | Read-only (offers to copy to `~/.local/bin` to customize safely) |
+| Packaged | `/usr/lib/scriptsfororangeos` (`$PREFIX/lib/scriptsfororangeos` on Termux) | Internal package-managed scripts installed by `.deb` (such as `cleanup`) | Read-only (offers to copy to `~/.local/bin` to customize safely) |
 | User | `~/.local/bin` | Personal user-level scripts and customizations | Yes (`nano`) |
 | Local system | `/usr/local/bin` | Local admin system-wide scripts | Yes (`sudo nano` if not writable) |
 
@@ -34,7 +34,7 @@ Add these comment headers near the top of any executable script so `manage-scrip
 - **Up/Down** or **J/K** — move through lists and menus
 - **Enter** — open the selected script's control panel or launch the blueprint wizard
 - **R** — run a live script or publish a selected draft
-- **E** — edit a custom script (or copy a `/usr/bin` packaged script to `~/.local/bin` to customize)
+- **E** — edit a custom script (or copy a packaged script to `~/.local/bin` to customize)
 - **N** — launch the new blueprint wizard
 - **Space** — toggle flags in the run-options screen
 - **Q** or **Esc** — quit or go back
