@@ -38,8 +38,8 @@ jobs:
           ./build-deb.sh "${{ steps.ver.outputs.version }}"
 
       - name: Upload .deb to GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: v${{ steps.ver.outputs.version }}
           files: dist/*.deb
           generate_release_notes: true
