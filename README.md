@@ -110,20 +110,6 @@ chmod +x manage-scripts cleanup
 ./manage-scripts
 ```
 
-### For Termux
-
-##install:
-
-```bash
-pkg install -y ncurses-utils curl && DEB_URL=$(curl -fsSL "https://api.github.com/repos/podcastmatt0285/scriptsforOrangeOS/releases/latest" | grep -m1 '"browser_download_url".*\.deb"' | cut -d '"' -f 4) && curl -fL "$DEB_URL" -o ~/orangeos.deb && dpkg-deb -x ~/orangeos.deb ~/orangeos_extract && mkdir -p ~/.local/bin && cp ~/orangeos_extract/usr/bin/manage-scripts ~/orangeos_extract/usr/bin/cleanup "$PREFIX/bin/" && cp "$PREFIX/bin/cleanup" ~/.local/bin/ && chmod +x "$PREFIX/bin/manage-scripts" "$PREFIX/bin/cleanup" ~/.local/bin/cleanup && rm -rf ~/orangeos_extract ~/orangeos.deb
-```
-
-##Update
-
-```bash
-DEB_URL=$(curl -fsSL "https://api.github.com/repos/podcastmatt0285/scriptsforOrangeOS/releases/latest" | grep -m1 '"browser_download_url".*\.deb"' | cut -d '"' -f 4) && curl -fL "$DEB_URL" -o ~/orangeos.deb && dpkg-deb -x ~/orangeos.deb ~/orangeos_extract && cp ~/orangeos_extract/usr/bin/manage-scripts ~/orangeos_extract/usr/bin/cleanup "$PREFIX/bin/" && cp "$PREFIX/bin/cleanup" ~/.local/bin/ && chmod +x "$PREFIX/bin/manage-scripts" "$PREFIX/bin/cleanup" ~/.local/bin/cleanup && rm -rf ~/orangeos_extract ~/orangeos.deb
-```
-
 To start the cleanup utility directly:
 
 ```bash
@@ -131,6 +117,20 @@ To start the cleanup utility directly:
 ```
 
 When run interactively without flags, `cleanup` opens its launch menu. Choose preview mode before applying changes if you want to inspect the proposed actions first.
+
+### For Termux
+
+#### Install
+
+```bash
+pkg install -y ncurses-utils curl && DEB_URL=$(curl -fsSL "https://api.github.com/repos/podcastmatt0285/scriptsforOrangeOS/releases/latest" | grep -m1 '"browser_download_url".*\.deb"' | cut -d '"' -f 4) && curl -fL "$DEB_URL" -o ~/orangeos.deb && dpkg-deb -x ~/orangeos.deb ~/orangeos_extract && mkdir -p ~/.local/bin && cp ~/orangeos_extract/usr/bin/manage-scripts ~/orangeos_extract/usr/bin/cleanup "$PREFIX/bin/" && cp "$PREFIX/bin/cleanup" ~/.local/bin/ && chmod +x "$PREFIX/bin/manage-scripts" "$PREFIX/bin/cleanup" ~/.local/bin/cleanup && rm -rf ~/orangeos_extract ~/orangeos.deb
+```
+
+#### Update
+
+```bash
+DEB_URL=$(curl -fsSL "https://api.github.com/repos/podcastmatt0285/scriptsforOrangeOS/releases/latest" | grep -m1 '"browser_download_url".*\.deb"' | cut -d '"' -f 4) && curl -fL "$DEB_URL" -o ~/orangeos.deb && dpkg-deb -x ~/orangeos.deb ~/orangeos_extract && cp ~/orangeos_extract/usr/bin/manage-scripts ~/orangeos_extract/usr/bin/cleanup "$PREFIX/bin/" && cp "$PREFIX/bin/cleanup" ~/.local/bin/ && chmod +x "$PREFIX/bin/manage-scripts" "$PREFIX/bin/cleanup" ~/.local/bin/cleanup && rm -rf ~/orangeos_extract ~/orangeos.deb
+```
 
 ### Cleanup options
 
