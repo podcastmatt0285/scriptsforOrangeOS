@@ -1,10 +1,33 @@
 #!/bin/bash
 # SCRIPT ARCHITECT - Full-Screen Interactive CLI Script Manager
 
+APP_NAME="scriptsfororangeos"
+APP_VERSION="0.1.0"
+GITHUB_REPO="podcastmatt0285/scriptsforOrangeOS"
+PKG_BIN_DIR="/usr/bin"
 SCRIPT_DIR="/usr/local/bin"
 USER_BIN_DIR="$HOME/.local/bin"
 DRAFT_DIR="$HOME/.incomplete_scripts"
+SELF_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+PACKAGED_SCRIPTS=("cleanup")
+SKIP_UPDATE_CHECK=0
 mkdir -p "$DRAFT_DIR"
+
+for arg in "$@"; do
+    case "$arg" in
+        --no-update-check)
+            SKIP_UPDATE_CHECK=1
+            ;;
+        --version|-v)
+            dpkg-query -W -f='${Version}\n' "$APP_NAME" 2>/dev/null || echo "$APP_VERSION"
+            exit 0
+            ;;
+        --help|-h)
+            echo "Usage: manage-scripts [--no-update-check] [--version] [--help]"
+            exit 0
+            ;;
+    esac
+done
 
 # ==============================================================================
 # COLOR PALETTE (256-color ANSI)
@@ -110,6 +133,18 @@ get_live_scripts() {
                 echo "$name"
             fi
         done
+        local pkg_name
+        for pkg_name in "${PACKAGED_SCRIPTS[@]}"; do
+            local candidate=""
+            if [ -x "$PKG_BIN_DIR/$pkg_name" ]; then
+                candidate="$PKG_BIN_DIR/$pkg_name"
+            elif [ -x "$SELF_DIR/$pkg_name" ]; then
+                candidate="$SELF_DIR/$pkg_name"
+            fi
+            if [ -n "$candidate" ] && grep -q "CUSTOM_SCRIPT" "$candidate" 2>/dev/null; then
+                echo "$pkg_name"
+            fi
+        done
     } | sort -u
 }
 
@@ -117,9 +152,45 @@ resolve_live_path() {
     local name="$1"
     if [ -x "$USER_BIN_DIR/$name" ]; then
         echo "$USER_BIN_DIR/$name"
+    elif [ -x "$SCRIPT_DIR/$name" ]; then
+        echo "$SCRIPT_DIR/$name"
+    elif [ -x "$PKG_BIN_DIR/$name" ]; then
+        echo "$PKG_BIN_DIR/$name"
+    elif [ -x "$SELF_DIR/$name" ]; then
+        echo "$SELF_DIR/$name"
     else
         echo "$SCRIPT_DIR/$name"
     fi
+}
+
+is_packaged_path() {
+    local path="$1"
+    [[ "$path" == "$PKG_BIN_DIR/"* ]]
+}
+
+edit_live_script() {
+    local full_path="$1"
+    local name
+    name=$(basename "$full_path")
+
+    leave_tui
+    if is_packaged_path "$full_path"; then
+        echo -e "\n ${C_DRAFT}Note:${RESET} $full_path is package-managed (/usr/bin) and will be overwritten on updates."
+        printf " Copy to %s/%s to customize? [y/N]: " "$USER_BIN_DIR" "$name"
+        local reply
+        read -r reply
+        if [[ "$reply" =~ ^[Yy]$ ]]; then
+            mkdir -p "$USER_BIN_DIR"
+            cp "$full_path" "$USER_BIN_DIR/$name"
+            chmod +x "$USER_BIN_DIR/$name"
+            nano "$USER_BIN_DIR/$name"
+        fi
+    elif [ -w "$full_path" ]; then
+        nano "$full_path"
+    else
+        sudo nano "$full_path"
+    fi
+    enter_tui
 }
 
 get_draft_scripts() {
@@ -322,7 +393,7 @@ generate_template_wizard() {
     fi
 
     local target_path="$DRAFT_DIR/$system_name"
-    if [ -e "$target_path" ] || [ -e "$SCRIPT_DIR/$system_name" ]; then
+    if [ -e "$target_path" ] || [ -e "$USER_BIN_DIR/$system_name" ] || [ -e "$SCRIPT_DIR/$system_name" ] || [ -e "$PKG_BIN_DIR/$system_name" ]; then
         printf "\n%s  %s⚠ Warning: '%s' already exists.%s Overwrite draft? [y/N]: " "$margin" "$C_DRAFT" "$system_name" "$RESET"
         read -r confirm_overwrite
         if [[ ! "$confirm_overwrite" =~ ^[Yy]$ ]]; then
@@ -522,6 +593,8 @@ manage_individual_script() {
     local sub_options=()
     if [ "$is_draft" == "true" ]; then
         sub_options=("Publish to Live (/usr/local/bin)" "Edit Source (nano)" "Show Full System Path" "Return to Dashboard")
+    elif is_packaged_path "$full_path"; then
+        sub_options=("Run Pipeline" "Customize Copy (~/.local/bin)" "Show Full System Path" "Return to Dashboard")
     elif [ -w "$full_path" ]; then
         sub_options=("Run Pipeline" "Edit Source (nano)" "Show Full System Path" "Return to Dashboard")
     else
@@ -652,13 +725,15 @@ manage_individual_script() {
                 fi
                 ;;
             1)
-                leave_tui
-                if [ -w "$full_path" ]; then
-                    nano "$full_path"
+                edit_live_script "$full_path"
+                full_path=$(resolve_live_path "$script_name")
+                if is_packaged_path "$full_path"; then
+                    sub_options[1]="Customize Copy (~/.local/bin)"
+                elif [ -w "$full_path" ]; then
+                    sub_options[1]="Edit Source (nano)"
                 else
-                    sudo nano "$full_path"
+                    sub_options[1]="Edit Source (sudo nano)"
                 fi
-                enter_tui
                 ;;
             2)
                 tput cup $((TERM_LINES - 4)) 3
@@ -861,8 +936,87 @@ draw_dashboard() {
 }
 
 # ==============================================================================
+# SELF-UPDATE CHECK (GitHub Releases)
+# ==============================================================================
+get_installed_version() {
+    local pkg_ver
+    pkg_ver=$(dpkg-query -W -f='${Version}\n' "$APP_NAME" 2>/dev/null || true)
+    if [ -n "$pkg_ver" ]; then
+        echo "$pkg_ver"
+    else
+        echo "$APP_VERSION"
+    fi
+}
+
+check_for_updates() {
+    [ "$SKIP_UPDATE_CHECK" -eq 1 ] && return 0
+    [ ! -t 0 ] && return 0
+
+    local api_url="https://api.github.com/repos/$GITHUB_REPO/releases/latest"
+    local release_json=""
+
+    if command -v curl >/dev/null 2>&1; then
+        release_json=$(curl -fsSL --connect-timeout 2 --max-time 4 "$api_url" 2>/dev/null || true)
+    elif command -v wget >/dev/null 2>&1; then
+        release_json=$(wget -qO- --timeout=4 "$api_url" 2>/dev/null || true)
+    else
+        return 0
+    fi
+    [ -z "$release_json" ] && return 0
+
+    local latest_tag latest_ver deb_url
+    latest_tag=$(printf "%s\n" "$release_json" | grep -m 1 '"tag_name"' | sed -E 's/.*"tag_name":[[:space:]]*"([^"]+)".*/\1/')
+    latest_ver="${latest_tag#v}"
+    deb_url=$(printf "%s\n" "$release_json" | grep -m 1 '"browser_download_url".*\.deb"' | sed -E 's/.*"browser_download_url":[[:space:]]*"([^"]+)".*/\1/')
+
+    if [ -z "$latest_ver" ] || [ -z "$deb_url" ]; then
+        return 0
+    fi
+
+    local current_ver
+    current_ver=$(get_installed_version)
+
+    if command -v dpkg >/dev/null 2>&1 && dpkg --compare-versions "$latest_ver" gt "$current_ver" 2>/dev/null; then
+        echo ""
+        echo -e "${C_DRAFT}Warning! You are using an outdated version ($current_ver -> $latest_ver).${RESET}"
+        printf "Would you like to update now? [y/N]: "
+        local reply
+        read -r reply
+        if [[ "$reply" =~ ^[Yy]$ ]]; then
+            local tmp_deb="/tmp/${APP_NAME}_${latest_ver}_all.deb"
+            echo -e "${C_SUBTITLE}Downloading ${latest_ver}...${RESET}"
+            local dl_ok=0
+            if command -v curl >/dev/null 2>&1; then
+                curl -fL --connect-timeout 5 -o "$tmp_deb" "$deb_url" && dl_ok=1
+            elif command -v wget >/dev/null 2>&1; then
+                wget -q --show-progress -O "$tmp_deb" "$deb_url" && dl_ok=1
+            fi
+
+            if [ "$dl_ok" -eq 1 ] && [ -s "$tmp_deb" ]; then
+                echo -e "${C_SUBTITLE}Installing update via apt...${RESET}"
+                if sudo apt install -y "$tmp_deb"; then
+                    rm -f "$tmp_deb"
+                    echo -e "${C_LIVE}Updated to $latest_ver! Relaunching...${RESET}"
+                    sleep 1
+                    exec "$0" "$@"
+                else
+                    rm -f "$tmp_deb"
+                    echo -e "${C_ERR}Update failed. Press Enter to continue with $current_ver...${RESET}"
+                    read -r
+                fi
+            else
+                rm -f "$tmp_deb"
+                echo -e "${C_ERR}Download failed. Press Enter to continue with $current_ver...${RESET}"
+                read -r
+            fi
+        fi
+    fi
+}
+
+# ==============================================================================
 # MAIN EVENT LOOP
 # ==============================================================================
+check_for_updates "$@"
 enter_tui
 
 while true; do
@@ -918,13 +1072,7 @@ while true; do
         elif [[ $key == "e" || $key == "E" ]]; then
             if [ "$selected" -lt "$live_count" ]; then
                 local_live=$(resolve_live_path "${live_list[$selected]}")
-                leave_tui
-                if [ -w "$local_live" ]; then
-                    nano "$local_live"
-                else
-                    sudo nano "$local_live"
-                fi
-                enter_tui
+                edit_live_script "$local_live"
                 break
             elif [ "$selected" -lt "$total_scripts" ]; then
                 local_draft="${draft_list[$((selected - live_count))]}"

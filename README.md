@@ -13,18 +13,19 @@
 | [`manage-scripts`](./manage-scripts) | Interactive terminal dashboard for finding, running, editing, and publishing custom scripts; includes a blueprint wizard | Building and organizing a personal collection of command-line utilities |
 | [`cleanup`](./cleanup) | Guided five-step maintenance sequence with a preview mode | Clearing selected caches and unused packages, reviewing updates, and checking disk and memory status |
 
-Both tools are Bash scripts with colorful terminal interfaces. There is currently no installer, package manager, or build step in this repository: make the scripts executable and run them on a compatible Linux system.
+Both tools are Bash scripts with colorful terminal interfaces. You can install them system-wide from a `.deb` package (which installs to `/usr/bin`) or run them directly from a cloned repository.
 
 ## Take a tour
 
 ### `manage-scripts`: your script workshop
 
-Start the manager to open its full-screen dashboard. It scans two locations for **executable** scripts marked with the `CUSTOM_SCRIPT` header:
+Start the manager to open its full-screen dashboard. It discovers **executable** scripts marked with the `CUSTOM_SCRIPT` header across three scopes:
 
-- `~/.local/bin` — scripts available to your user
-- `/usr/local/bin` — system-wide scripts
+- `/usr/bin` — package-managed scripts installed by the `.deb` (such as `cleanup`)
+- `~/.local/bin` — user-level scripts and customizations
+- `/usr/local/bin` — local system-wide scripts
 
-The dashboard shows discovered scripts as **LIVE** and unfinished blueprints as **DRAFT**. Select an entry to inspect its description, path, size, and a source preview. From the control panel you can run a script, edit it in `nano`, view its full path, or publish a draft into `/usr/local/bin`.
+The dashboard shows discovered scripts as **LIVE** and unfinished blueprints as **DRAFT**. Select an entry to inspect its description, path, size, and a source preview. From the control panel you can run a script, edit custom scripts in `nano`, copy a packaged `/usr/bin` script to `~/.local/bin` to customize it safely without being overwritten on package upgrades, view its full path, or publish a draft into `/usr/local/bin`.
 
 The blueprint wizard creates drafts in `~/.incomplete_scripts`. It asks for a script name, short description, and optional command-line flags, then writes an executable Bash template with a header, color helpers, a dry-run helper, and a placeholder for your task-specific commands. Review and complete the generated script before publishing it.
 
@@ -74,7 +75,33 @@ The utility invokes privileged operations with `sudo`. Review what a maintenance
 
 The scripts do **not** currently install dependencies or perform a dependency preflight. Install the tools appropriate for your distribution yourself, and check the roadmap below for the planned dependency-check step.
 
-### Clone and launch
+### Install from a `.deb` release
+
+Download the latest `.deb` from the [GitHub Releases](https://github.com/podcastmatt0285/scriptsforOrangeOS/releases) page and install it with `apt`:
+
+```bash
+sudo apt install ./scriptsfororangeos_*_all.deb
+```
+
+Once installed, run either command from anywhere:
+
+```bash
+manage-scripts
+cleanup
+```
+
+On startup, `manage-scripts` checks GitHub Releases for a newer `.deb` (using `curl` or `wget` with a short timeout) and prompts to download and install it via `sudo apt install -y` if an update is available. Pass `--no-update-check` to skip the check.
+
+### Build the `.deb` locally
+
+```bash
+chmod +x build-deb.sh
+./build-deb.sh 0.1.0
+```
+
+The package is written to `dist/scriptsfororangeos_0.1.0_all.deb`. Pushing a version tag (for example `git tag v0.1.0 && git push origin v0.1.0`) triggers the GitHub Actions workflow to build and attach the `.deb` to a GitHub Release.
+
+### Clone and launch (from source)
 
 ```bash
 git clone https://github.com/podcastmatt0285/scriptsforOrangeOS.git
