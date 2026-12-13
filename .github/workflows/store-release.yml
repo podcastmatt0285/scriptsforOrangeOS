@@ -1,0 +1,88 @@
+name: Release Store Script
+
+on:
+  push:
+    tags:
+      - "*-v*"
+  workflow_dispatch:
+    inputs:
+      script:
+        description: "Script name from store.json (e.g. ssh-vault)"
+        required: true
+        default: "ssh-vault"
+      version:
+        description: "Script version without leading v (e.g. 0.1.0)"
+        required: true
+        default: "0.1.0"
+
+permissions:
+  contents: write
+
+jobs:
+  release-script:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve store entry and asset
+        id: resolve
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_SCRIPT: ${{ inputs.script }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          import sys
+
+          with open("store.json", "r", encoding="utf-8") as f:
+              registry = json.load(f)
+
+          scripts = registry.get("scripts", [])
+          event_name = os.environ["EVENT_NAME"]
+
+          if event_name == "workflow_dispatch":
+              name = os.environ["INPUT_SCRIPT"].strip()
+              version = os.environ["INPUT_VERSION"].strip().lstrip("v")
+              if not re.fullmatch(r"[A-Za-z0-9._-]+", version):
+                  sys.exit(f"Invalid version: {version!r}")
+              entry = next((s for s in scripts if s.get("name") == name), None)
+              if not entry:
+                  sys.exit(f"Script {name!r} not found in store.json")
+              tag_name = f"{entry['tag_prefix']}{version}"
+          else:
+              tag_name = os.environ["REF_NAME"].strip()
+              # Pick longest matching tag_prefix in case one prefix is a substring of another
+              matches = [
+                  s for s in scripts
+                  if s.get("tag_prefix") and tag_name.startswith(s["tag_prefix"])
+              ]
+              if not matches:
+                  sys.exit(f"Tag {tag_name!r} does not match any tag_prefix in store.json")
+              entry = max(matches, key=lambda s: len(s["tag_prefix"]))
+              version = tag_name[len(entry["tag_prefix"]):]
+              if not version:
+                  sys.exit(f"Tag {tag_name!r} is missing a version suffix")
+
+          asset_name = entry.get("asset_name", "")
+          if not re.fullmatch(r"[A-Za-z0-9._-]+", asset_name) or not os.path.isfile(asset_name):
+              sys.exit(f"Asset file {asset_name!r} not found in repository root")
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"tag_name={tag_name}\n")
+              out.write(f"asset_path={asset_name}\n")
+              out.write(f"script_name={entry['name']}\n")
+              out.write(f"version={version}\n")
+          PY
+
+      - name: Upload script to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.resolve.outputs.tag_name }}
+          name: ${{ steps.resolve.outputs.script_name }} v${{ steps.resolve.outputs.version }}
+          files: ${{ steps.resolve.outputs.asset_path }}
+          generate_release_notes: true
