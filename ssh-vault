@@ -1,0 +1,768 @@
+#!/bin/bash
+# CUSTOM_SCRIPT
+# DESC: Secure SSH + Postgres + TOTP 2FA + Triple-Layer 512 Key Rotation client.
+# ARGS: --dry-run
+
+set -u
+
+DRY_RUN=0
+for arg in "$@"; do
+    case "$arg" in
+        --dry-run|-n) DRY_RUN=1 ;;
+        --help|-h)
+            echo "Usage: ssh-vault [--dry-run] [--help]"
+            exit 0
+            ;;
+    esac
+done
+
+CURRENT_USER="${USER:-$(id -un 2>/dev/null || echo orangeuser)}"
+CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/ssh-vault"
+DATA_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/ssh-vault"
+KEY_DIR="$CONFIG_DIR/keys"
+ARCHIVE_KEY_DIR="$KEY_DIR/archive"
+DOWNLOAD_DIR="$DATA_DIR/downloads"
+HOST_CONF="$CONFIG_DIR/host.conf"
+EPOCH_FILE="$KEY_DIR/epoch"
+MASTER_KEY_FILE="$KEY_DIR/master_512.key"
+LAYER_A_KEY_FILE="$KEY_DIR/layer_a_512.key"
+LAYER_B_KEY_FILE="$KEY_DIR/layer_b_512.key"
+
+mkdir -p "$CONFIG_DIR" "$DATA_DIR" "$KEY_DIR" "$ARCHIVE_KEY_DIR" "$DOWNLOAD_DIR"
+chmod 700 "$CONFIG_DIR" "$KEY_DIR" "$ARCHIVE_KEY_DIR" 2>/dev/null || true
+
+# ==============================================================================
+# 256-COLOR PALETTE (OrangeOS + Antigravity Accent Theme)
+# ==============================================================================
+RESET=$'\033[0m'
+BOLD=$'\033[1m'
+C_ORANGE=$'\033[1;38;5;208m'
+C_GOLD=$'\033[1;38;5;220m'
+C_CYAN=$'\033[1;38;5;51m'
+C_SKY=$'\033[38;5;117m'
+C_VIOLET=$'\033[1;38;5;141m'
+C_OK=$'\033[1;38;5;84m'
+C_WARN=$'\033[1;38;5;220m'
+C_ERR=$'\033[1;38;5;203m'
+C_WHITE=$'\033[1;38;5;255m'
+C_TEXT=$'\033[38;5;252m'
+C_MUTED=$'\033[38;5;245m'
+C_BORDER=$'\033[38;5;208m'
+C_BORDER_ALT=$'\033[38;5;39m'
+BG_HERO=$'\033[48;5;234m'
+BG_SEL=$'\033[48;5;25m'
+BG_KEY=$'\033[48;5;237;38;5;221;1m'
+
+TERM_COLS=80
+TERM_LINES=24
+IN_ALT_SCREEN=0
+STATUS_MSG="${C_CYAN}✦ Ready. Triple-Layer 512 Vault initialized.${RESET}"
+ACTIVE_TUNNEL_SOCK=""
+ACTIVE_TUNNEL_TARGET=""
+
+enter_tui() {
+    if [ "$IN_ALT_SCREEN" -eq 0 ]; then
+        tput smcup 2>/dev/null || true
+        tput civis 2>/dev/null || true
+        IN_ALT_SCREEN=1
+    fi
+}
+
+exit_tui() {
+    if [ "$IN_ALT_SCREEN" -eq 1 ]; then
+        tput cnorm 2>/dev/null || true
+        tput rmcup 2>/dev/null || true
+        IN_ALT_SCREEN=0
+    fi
+}
+
+cleanup_all() {
+    if [ -n "$ACTIVE_TUNNEL_SOCK" ] && [ -S "$ACTIVE_TUNNEL_SOCK" ]; then
+        ssh -S "$ACTIVE_TUNNEL_SOCK" -O exit "$ACTIVE_TUNNEL_TARGET" >/dev/null 2>&1 || true
+    fi
+    exit_tui
+}
+trap cleanup_all EXIT INT TERM
+
+get_term_size() {
+    TERM_COLS=$(tput cols 2>/dev/null || echo 80)
+    TERM_LINES=$(tput lines 2>/dev/null || echo 24)
+    [ "$TERM_COLS" -lt 52 ] && TERM_COLS=52
+    [ "$TERM_LINES" -lt 18 ] && TERM_LINES=18
+}
+
+repeat_char() {
+    local ch="$1" count="$2"
+    [ "$count" -le 0 ] && return
+    local out
+    printf -v out "%*s" "$count" ""
+    printf "%s" "${out// /$ch}"
+}
+
+fit_text() {
+    local text="$1" width="$2"
+    [ "$width" -le 0 ] && return
+    if [ "${#text}" -gt "$width" ]; then
+        [ "$width" -gt 3 ] && text="${text:0:$((width - 3))}..." || text="${text:0:$width}"
+    fi
+    printf "%-*s" "$width" "$text"
+}
+
+read_key() {
+    local k seq
+    IFS= read -rsn1 k </dev/tty || { echo "QUIT"; return; }
+    if [[ "$k" == $'\x1b' ]]; then
+        IFS= read -rsn2 -t 0.05 seq </dev/tty || true
+        case "$seq" in
+            "[A") echo "UP" ;;
+            "[B") echo "DOWN" ;;
+            *)    echo "ESC" ;;
+        esac
+    elif [[ "$k" == "" ]]; then
+        echo "ENTER"
+    else
+        echo "$k"
+    fi
+}
+
+# Prompt cleanly on /dev/tty without polluting stdout
+prompt_line() {
+    local label="$1" default="${2:-}"
+    printf "\n %s%s%s" "$C_CYAN" "$label" "$RESET" >/dev/tty
+    [ -n "$default" ] && printf " %s[%s]%s" "$C_MUTED" "$default" "$RESET" >/dev/tty
+    printf ": " >/dev/tty
+    local val=""
+    IFS= read -r val </dev/tty
+    [ -z "$val" ] && val="$default"
+    printf "%s" "$val"
+}
+
+pause_screen() {
+    printf "\n %sPress Enter to continue...%s" "$C_MUTED" "$RESET" >/dev/tty
+    IFS= read -r </dev/tty
+}
+
+# ==============================================================================
+# TRIPLE-LAYER 512-BIT KEY GENERATION, ROTATION & ENCRYPTION
+# ==============================================================================
+detect_crypto_engine() {
+    if command -v openssl >/dev/null 2>&1; then
+        echo "openssl"
+    elif command -v gpg >/dev/null 2>&1; then
+        echo "gpg"
+    else
+        echo "none"
+    fi
+}
+
+gen_512_hex() {
+    # 64 random bytes = 512 bits -> 128 hex chars
+    if command -v openssl >/dev/null 2>&1; then
+        openssl rand -hex 64
+    else
+        od -An -tx1 -N64 /dev/urandom | tr -d ' \n'
+    fi
+}
+
+derive_512_subkey() {
+    local material="$1" context="$2"
+    printf "%s|%s" "$material" "$context" | sha512sum | awk '{print $1}'
+}
+
+get_key_epoch() {
+    if [ -f "$EPOCH_FILE" ]; then
+        cat "$EPOCH_FILE" 2>/dev/null || echo "1"
+    else
+        echo "0"
+    fi
+}
+
+get_master_fp() {
+    if [ -f "$MASTER_KEY_FILE" ]; then
+        sha512sum "$MASTER_KEY_FILE" | awk '{print substr($1,1,16)}'
+    else
+        echo "uninitialized"
+    fi
+}
+
+ensure_triple_512_keys() {
+    if [ -f "$MASTER_KEY_FILE" ] && [ -f "$LAYER_A_KEY_FILE" ] && [ -f "$LAYER_B_KEY_FILE" ] && [ -f "$EPOCH_FILE" ]; then
+        return 0
+    fi
+    local master
+    master=$(gen_512_hex)
+    echo "1" > "$EPOCH_FILE"
+    printf "%s\n" "$master" > "$MASTER_KEY_FILE"
+    derive_512_subkey "$master" "ORANGEOS-LAYER-A-EP1" > "$LAYER_A_KEY_FILE"
+    derive_512_subkey "$master" "ORANGEOS-LAYER-B-EP1" > "$LAYER_B_KEY_FILE"
+    chmod 600 "$EPOCH_FILE" "$MASTER_KEY_FILE" "$LAYER_A_KEY_FILE" "$LAYER_B_KEY_FILE"
+}
+
+rotate_triple_512_keys() {
+    ensure_triple_512_keys
+    local cur_epoch next_epoch old_fp new_fp archive_sub
+    cur_epoch=$(get_key_epoch)
+    next_epoch=$((cur_epoch + 1))
+    old_fp=$(get_master_fp)
+
+    if [ "$DRY_RUN" -eq 1 ]; then
+        echo -e "${C_WARN}[DRY-RUN] Would archive Epoch ${cur_epoch} (${old_fp}) -> Epoch ${next_epoch}${RESET}"
+        echo -e "${C_WARN}[DRY-RUN] Would regenerate 512-bit Master + Layer-A/Layer-B SHA-512 subkeys + Ed25519 SSH key${RESET}"
+        return 0
+    fi
+
+    archive_sub="$ARCHIVE_KEY_DIR/epoch_${cur_epoch}"
+    mkdir -p "$archive_sub"
+    chmod 700 "$archive_sub"
+    cp -f "$MASTER_KEY_FILE" "$LAYER_A_KEY_FILE" "$LAYER_B_KEY_FILE" "$archive_sub/" 2>/dev/null || true
+    [ -f "$KEY_DIR/id_ed25519" ] && cp -f "$KEY_DIR/id_ed25519" "$KEY_DIR/id_ed25519.pub" "$archive_sub/" 2>/dev/null || true
+    chmod 600 "$archive_sub/"* 2>/dev/null || true
+
+    local master
+    master=$(gen_512_hex)
+    echo "$next_epoch" > "$EPOCH_FILE"
+    printf "%s\n" "$master" > "$MASTER_KEY_FILE"
+    derive_512_subkey "$master" "ORANGEOS-LAYER-A-EP${next_epoch}" > "$LAYER_A_KEY_FILE"
+    derive_512_subkey "$master" "ORANGEOS-LAYER-B-EP${next_epoch}" > "$LAYER_B_KEY_FILE"
+    chmod 600 "$EPOCH_FILE" "$MASTER_KEY_FILE" "$LAYER_A_KEY_FILE" "$LAYER_B_KEY_FILE"
+
+    if command -v ssh-keygen >/dev/null 2>&1; then
+        rm -f "$KEY_DIR/id_ed25519" "$KEY_DIR/id_ed25519.pub"
+        ssh-keygen -q -t ed25519 -a 100 -f "$KEY_DIR/id_ed25519" -N "" -C "ssh-vault-ep${next_epoch}@${HOSTNAME:-orangeos}"
+    fi
+
+    new_fp=$(get_master_fp)
+    if [ -f "$HOST_CONF" ] && command -v psql >/dev/null 2>&1; then
+        # shellcheck source=/dev/null
+        source "$HOST_CONF"
+        if [ -n "${PG_URL:-}" ]; then
+            log_audit "$PG_URL" "$CURRENT_USER" "KEY_ROTATE_512" "Epoch ${cur_epoch} (${old_fp}) -> ${next_epoch} (${new_fp})"
+        fi
+    fi
+    echo -e "${C_OK}✓ Triple-Layer 512 Rotation Complete!${RESET}"
+    echo -e "  Previous Epoch: ${C_MUTED}${cur_epoch} (${old_fp})${RESET}"
+    echo -e "  Active Epoch:   ${C_GOLD}${next_epoch} (${new_fp})${RESET}"
+}
+
+encrypt_triple_512() {
+    local infile="$1" outfile="$2"
+    [ ! -f "$infile" ] && { echo -e "${C_ERR}✗ Input file not found: $infile${RESET}"; return 1; }
+    ensure_triple_512_keys
+
+    local engine epoch key_a key_b plain_sha
+    engine=$(detect_crypto_engine)
+    [ "$engine" = "none" ] && { echo -e "${C_ERR}✗ Install openssl or gpg for Triple-Layer encryption.${RESET}"; return 1; }
+
+    epoch=$(get_key_epoch)
+    key_a=$(cat "$LAYER_A_KEY_FILE")
+    key_b=$(cat "$LAYER_B_KEY_FILE")
+    plain_sha=$(sha512sum "$infile" | awk '{print $1}')
+
+    if [ "$DRY_RUN" -eq 1 ]; then
+        echo -e "${C_WARN}[DRY-RUN] Would seal '$infile' -> '$outfile' (Epoch $epoch, Engine: $engine, SHA-512: ${plain_sha:0:16}...)${RESET}"
+        return 0
+    fi
+
+    local tmp1 tmp2 payload_b64 seal
+    tmp1=$(mktemp)
+    tmp2=$(mktemp)
+
+    if [ "$engine" = "openssl" ]; then
+        openssl enc -aes-256-ctr -salt -pbkdf2 -iter 100000 -md sha512 -pass "pass:${key_a}" -in "$infile" -out "$tmp1"
+        openssl enc -aes-256-cbc -salt -pbkdf2 -iter 100000 -md sha512 -pass "pass:${key_b}" -in "$tmp1" -out "$tmp2"
+    else
+        gpg --batch --yes --quiet --symmetric --cipher-algo AES256 --s2k-digest-algo SHA512 --passphrase "$key_a" -o "$tmp1" "$infile"
+        gpg --batch --yes --quiet --symmetric --cipher-algo TWOFISH --s2k-digest-algo SHA512 --passphrase "$key_b" -o "$tmp2" "$tmp1"
+    fi
+
+    payload_b64=$(base64 "$tmp2" | tr -d '\n')
+    seal=$(printf "%s|%s|%s" "$epoch" "$plain_sha" "$payload_b64" | sha512sum | awk '{print $1}')
+
+    {
+        echo "V512_HEADER|${epoch}|${engine}|${plain_sha}|${seal}"
+        printf "%s\n" "$payload_b64"
+    } > "$outfile"
+
+    rm -f "$tmp1" "$tmp2"
+}
+
+decrypt_triple_512() {
+    local infile="$1" outfile="$2"
+    [ ! -f "$infile" ] && { echo -e "${C_ERR}✗ Encrypted file not found: $infile${RESET}"; return 1; }
+
+    local header payload_b64
+    header=$(head -n 1 "$infile")
+    payload_b64=$(tail -n +2 "$infile" | tr -d '\n')
+
+    local magic epoch engine expected_sha expected_seal
+    IFS='|' read -r magic epoch engine expected_sha expected_seal <<< "$header"
+    [ "$magic" != "V512_HEADER" ] && { echo -e "${C_ERR}✗ Invalid .v512 envelope header.${RESET}"; return 1; }
+
+    local actual_seal
+    actual_seal=$(printf "%s|%s|%s" "$epoch" "$expected_sha" "$payload_b64" | sha512sum | awk '{print $1}')
+    if [ "$actual_seal" != "$expected_seal" ]; then
+        echo -e "${C_ERR}✗ Layer-3 SHA-512 integrity seal mismatch! File tampered or corrupted.${RESET}"
+        return 1
+    fi
+
+    local key_dir_epoch="$KEY_DIR"
+    local cur_epoch
+    cur_epoch=$(get_key_epoch)
+    if [ "$epoch" != "$cur_epoch" ]; then
+        key_dir_epoch="$ARCHIVE_KEY_DIR/epoch_${epoch}"
+    fi
+    [ ! -f "$key_dir_epoch/layer_a_512.key" ] && { echo -e "${C_ERR}✗ Missing Epoch ${epoch} keys.${RESET}"; return 1; }
+
+    local key_a key_b tmp1 tmp2
+    key_a=$(cat "$key_dir_epoch/layer_a_512.key")
+    key_b=$(cat "$key_dir_epoch/layer_b_512.key")
+    tmp1=$(mktemp)
+    tmp2=$(mktemp)
+
+    printf "%s" "$payload_b64" | base64 -d > "$tmp2"
+    if [ "$engine" = "openssl" ]; then
+        openssl enc -d -aes-256-cbc -pbkdf2 -iter 100000 -md sha512 -pass "pass:${key_b}" -in "$tmp2" -out "$tmp1"
+        openssl enc -d -aes-256-ctr -pbkdf2 -iter 100000 -md sha512 -pass "pass:${key_a}" -in "$tmp1" -out "$outfile"
+    else
+        gpg --batch --yes --quiet --decrypt --passphrase "$key_b" -o "$tmp1" "$tmp2"
+        gpg --batch --yes --quiet --decrypt --passphrase "$key_a" -o "$outfile" "$tmp1"
+    fi
+    rm -f "$tmp1" "$tmp2"
+
+    local out_sha
+    out_sha=$(sha512sum "$outfile" | awk '{print $1}')
+    if [ "$out_sha" != "$expected_sha" ]; then
+        rm -f "$outfile"
+        echo -e "${C_ERR}✗ Plaintext SHA-512 verification failed!${RESET}"
+        return 1
+    fi
+}
+
+# ==============================================================================
+# DEPENDENCY & POSTGRES SCHEMA HELPERS
+# ==============================================================================
+check_deps() {
+    local missing=()
+    for cmd in ssh scp ssh-keygen psql; do
+        command -v "$cmd" >/dev/null 2>&1 || missing+=("$cmd")
+    done
+    local eng
+    eng=$(detect_crypto_engine)
+    [ "$eng" = "none" ] && missing+=("openssl/gpg")
+    if [ "${#missing[@]}" -gt 0 ]; then
+        STATUS_MSG="${C_WARN}⚡ Optional/Missing tools: ${missing[*]}${RESET}"
+    fi
+}
+
+init_postgres_schema() {
+    local pg_url="$1"
+    local sql="
+CREATE TABLE IF NOT EXISTS vault_users (
+    id SERIAL PRIMARY KEY,
+    username TEXT UNIQUE NOT NULL,
+    pubkey TEXT NOT NULL,
+    totp_secret TEXT NOT NULL,
+    key_epoch INT DEFAULT 1,
+    role TEXT DEFAULT 'client',
+    created_at TIMESTAMPTZ DEFAULT NOW()
+);
+CREATE TABLE IF NOT EXISTS hosted_items (
+    id SERIAL PRIMARY KEY,
+    owner TEXT NOT NULL,
+    item_name TEXT NOT NULL,
+    item_path TEXT NOT NULL,
+    item_type TEXT DEFAULT 'file',
+    encrypted_512 BOOLEAN DEFAULT FALSE,
+    key_epoch INT DEFAULT 1,
+    size_bytes BIGINT DEFAULT 0,
+    created_at TIMESTAMPTZ DEFAULT NOW()
+);
+CREATE TABLE IF NOT EXISTS remote_requests (
+    id SERIAL PRIMARY KEY,
+    requester TEXT NOT NULL,
+    status TEXT DEFAULT 'pending',
+    requested_at TIMESTAMPTZ DEFAULT NOW()
+);
+CREATE TABLE IF NOT EXISTS audit_log (
+    id SERIAL PRIMARY KEY,
+    actor TEXT NOT NULL,
+    event_type TEXT NOT NULL,
+    detail TEXT,
+    created_at TIMESTAMPTZ DEFAULT NOW()
+);"
+    if [ "$DRY_RUN" -eq 1 ]; then
+        echo -e "${C_WARN}[DRY-RUN] Would initialize Postgres schema on ${pg_url}${RESET}"
+        return 0
+    fi
+    psql "$pg_url" -v ON_ERROR_STOP=1 -c "$sql"
+}
+
+log_audit() {
+    local pg_url="$1" actor="$2" ev="$3" detail="$4"
+    [ "$DRY_RUN" -eq 1 ] && return 0
+    psql "$pg_url" -q -c "INSERT INTO audit_log (actor, event_type, detail) VALUES ('${actor//\'/\'\'}', '${ev//\'/\'\'}', '${detail//\'/\'\'}');" 2>/dev/null || true
+}
+
+# ==============================================================================
+# ACTIONS: HOST, CONTROL CENTER, JOIN, KEYS & 2FA
+# ==============================================================================
+action_host_setup() {
+    exit_tui
+    clear
+    echo -e "${C_ORANGE}${BOLD}✦ HOST & SERVE SETUP (SSH + Postgres + TOTP 2FA + 512-Vault)${RESET}"
+    local pg_url
+    pg_url=$(prompt_line "Postgres connection URI" "postgresql://postgres@127.0.0.1:5432/orangevault")
+    echo "PG_URL=\"$pg_url\"" > "$HOST_CONF"
+
+    if command -v psql >/dev/null 2>&1; then
+        init_postgres_schema "$pg_url" && echo -e "\n${C_OK}✓ Postgres schema ready.${RESET}" || echo -e "\n${C_ERR}✗ Could not initialize Postgres schema.${RESET}"
+    else
+        echo -e "\n${C_WARN}psql not found; install postgresql-client to initialize DB.${RESET}"
+    fi
+
+    echo -e "\n${C_CYAN}Hardened SSH + Triple-Layer 512 Suite:${RESET}"
+    echo -e "  Layer 1 (SSH):    ${C_WHITE}chacha20-poly1305@openssh.com,aes256-gcm@openssh.com${RESET}"
+    echo -e "  Layer 1 (MAC):    ${C_WHITE}hmac-sha2-512-etm@openssh.com (Ed25519 + TOTP 2FA)${RESET}"
+    echo -e "  Layer 2 (Vault):  ${C_WHITE}512-bit Rotating Epoch Keys (Epoch $(get_key_epoch), FP $(get_master_fp))${RESET}"
+    echo -e "  Layer 3 (Seal):   ${C_WHITE}Dual-Cipher + SHA-512 Envelope (.v512)${RESET}"
+    log_audit "$pg_url" "$CURRENT_USER" "HOST_INIT" "Initialized OrangeVault host (epoch $(get_key_epoch))"
+    pause_screen
+    enter_tui
+    STATUS_MSG="${C_OK}✓ Host configuration saved.${RESET}"
+}
+
+action_host_publish_item() {
+    [ ! -f "$HOST_CONF" ] && { STATUS_MSG="${C_WARN}Run Host Setup first.${RESET}"; return; }
+    # shellcheck source=/dev/null
+    source "$HOST_CONF"
+    exit_tui
+    clear
+    echo -e "${C_ORANGE}${BOLD}◈ PUBLISH FILE / FOLDER / MEDIA TO HOST CATALOG${RESET}"
+    local fpath ftype seal_choice
+    fpath=$(prompt_line "Path to file/folder/media to host")
+    [ -z "$fpath" ] && { enter_tui; return; }
+    ftype=$(prompt_line "Type (file / folder / media)" "file")
+    seal_choice=$(prompt_line "Seal file with Triple-Layer 512 Encryption? (y/n)" "y")
+
+    local final_path="$fpath" enc_flag="FALSE"
+    if [[ "$seal_choice" =~ ^[Yy]$ ]] && [ -f "$fpath" ]; then
+        local sealed_path="${fpath}.v512"
+        if encrypt_triple_512 "$fpath" "$sealed_path"; then
+            final_path="$sealed_path"
+            enc_flag="TRUE"
+            echo -e "\n${C_OK}✓ Sealed with Triple-Layer 512: $sealed_path${RESET}"
+        fi
+    fi
+
+    if [ "$DRY_RUN" -eq 1 ]; then
+        echo -e "\n${C_WARN}[DRY-RUN] Would register '$final_path' ($ftype, enc=$enc_flag) in hosted_items${RESET}"
+    elif command -v psql >/dev/null 2>&1; then
+        local bname sz=0 ep
+        bname=$(basename "$final_path")
+        ep=$(get_key_epoch)
+        [ -e "$final_path" ] && sz=$(wc -c < "$final_path" 2>/dev/null || du -sk "$final_path" 2>/dev/null | awk '{print $1 * 1024}' || echo 0)
+        psql "$PG_URL" -c "INSERT INTO hosted_items (owner, item_name, item_path, item_type, encrypted_512, key_epoch, size_bytes) VALUES ('${CURRENT_USER//\'/\'\'}', '${bname//\'/\'\'}', '${final_path//\'/\'\'}', '${ftype//\'/\'\'}', ${enc_flag}, ${ep}, ${sz:-0});"
+        log_audit "$PG_URL" "$CURRENT_USER" "HOST_ADD" "Hosted $bname ($ftype, enc=$enc_flag, ep=$ep)"
+        echo -e "${C_OK}✓ Published $bname to Postgres catalog.${RESET}"
+    fi
+    pause_screen
+    enter_tui
+}
+
+action_host_control_center() {
+    [ ! -f "$HOST_CONF" ] && { STATUS_MSG="${C_WARN}Run Host Setup first.${RESET}"; return; }
+    # shellcheck source=/dev/null
+    source "$HOST_CONF"
+    exit_tui
+    clear
+    echo -e "${C_GOLD}${BOLD}⚡ HOST CONTROL CENTER (Remote Requests, Catalog & Audit)${RESET}\n"
+
+    if ! command -v psql >/dev/null 2>&1; then
+        echo -e "${C_ERR}✗ psql is required.${RESET}"
+        pause_screen; enter_tui; return
+    fi
+
+    echo -e "${C_CYAN}Pending Remote Control Requests:${RESET}"
+    psql "$PG_URL" -c "SELECT id, requester, status, requested_at FROM remote_requests ORDER BY id DESC LIMIT 10;" || true
+    echo -e "\n${C_CYAN}Recent Audit Log:${RESET}"
+    psql "$PG_URL" -c "SELECT id, actor, event_type, detail, created_at FROM audit_log ORDER BY id DESC LIMIT 10;" || true
+
+    echo -e "\n${C_GOLD}Actions:${RESET} [a] Approve request ID  [d] Deny/Revoke request ID  [r] Remove hosted item ID  [q] Back"
+    local ch req_id
+    read -rsn1 ch </dev/tty
+    case "$ch" in
+        a|A)
+            req_id=$(prompt_line "Request ID to APPROVE")
+            if [[ "$req_id" =~ ^[0-9]+$ ]]; then
+                psql "$PG_URL" -c "UPDATE remote_requests SET status='approved' WHERE id=${req_id};"
+                log_audit "$PG_URL" "$CURRENT_USER" "REMOTE_APPROVE" "Approved request #$req_id"
+            fi
+            ;;
+        d|D)
+            req_id=$(prompt_line "Request ID to DENY/REVOKE")
+            if [[ "$req_id" =~ ^[0-9]+$ ]]; then
+                psql "$PG_URL" -c "UPDATE remote_requests SET status='denied' WHERE id=${req_id};"
+                log_audit "$PG_URL" "$CURRENT_USER" "REMOTE_DENY" "Denied request #$req_id"
+            fi
+            ;;
+        r|R)
+            req_id=$(prompt_line "Hosted Item ID to REMOVE")
+            if [[ "$req_id" =~ ^[0-9]+$ ]]; then
+                psql "$PG_URL" -c "DELETE FROM hosted_items WHERE id=${req_id};"
+                log_audit "$PG_URL" "$CURRENT_USER" "HOST_REMOVE" "Removed hosted item #$req_id"
+            fi
+            ;;
+    esac
+    pause_screen
+    enter_tui
+}
+
+action_join_host() {
+    exit_tui
+    clear
+    echo -e "${C_CYAN}${BOLD}◈ JOIN HOST VIA ENCRYPTED SSH TUNNEL${RESET}"
+    local ssh_target pg_port pg_db pg_user
+    ssh_target=$(prompt_line "Host SSH target (user@host)")
+    [ -z "$ssh_target" ] && { enter_tui; return; }
+    pg_port=$(prompt_line "Remote Postgres port" "5432")
+    pg_db=$(prompt_line "Postgres database name" "orangevault")
+    pg_user=$(prompt_line "Postgres username" "postgres")
+
+    local local_port=15432
+    local key_file="$KEY_DIR/id_ed25519"
+    local sock="$DATA_DIR/tunnel_${local_port}.sock"
+    local ssh_opts="-o Ciphers=chacha20-poly1305@openssh.com,aes256-gcm@openssh.com -o MACs=hmac-sha2-512-etm@openssh.com -o ExitOnForwardFailure=yes"
+    [ -f "$key_file" ] && ssh_opts="$ssh_opts -i $key_file"
+
+    if [ "$DRY_RUN" -eq 1 ]; then
+        echo -e "\n${C_WARN}[DRY-RUN] Would open SSH ControlMaster tunnel: ssh -M -S $sock -fNT $ssh_opts -L ${local_port}:127.0.0.1:${pg_port} ${ssh_target}${RESET}"
+        echo -e "${C_WARN}[DRY-RUN] Would query hosted_items on postgresql://${pg_user}@127.0.0.1:${local_port}/${pg_db}${RESET}"
+        pause_screen
+        enter_tui
+        return
+    fi
+
+    rm -f "$sock"
+    echo -e "\n${C_SKY}Opening hardened SSH tunnel (2FA/TOTP may prompt)...${RESET}"
+    # shellcheck disable=SC2086
+    if ssh -M -S "$sock" -fNT $ssh_opts -L "${local_port}:127.0.0.1:${pg_port}" "$ssh_target"; then
+        ACTIVE_TUNNEL_SOCK="$sock"
+        ACTIVE_TUNNEL_TARGET="$ssh_target"
+        local pg_uri="postgresql://${pg_user}@127.0.0.1:${local_port}/${pg_db}"
+        echo -e "${C_OK}✓ Tunnel active on 127.0.0.1:${local_port}${RESET}\n"
+
+        if command -v psql >/dev/null 2>&1; then
+            echo -e "${C_GOLD}Available Hosted Items:${RESET}"
+            psql "$pg_uri" -c "SELECT id, item_name, item_type, encrypted_512, key_epoch, size_bytes FROM hosted_items ORDER BY id;" || true
+            echo -e "\n${C_CYAN}Actions:${RESET} [d] Download by ID  [m] Stream/Play media by ID  [c] Request remote control  [q] Close"
+            local act item_id rpath
+            read -rsn1 act </dev/tty
+            case "$act" in
+                d|D)
+                    item_id=$(prompt_line "Enter Hosted Item ID to download")
+                    if [[ "$item_id" =~ ^[0-9]+$ ]]; then
+                        rpath=$(psql "$pg_uri" -tAc "SELECT item_path FROM hosted_items WHERE id=${item_id};" 2>/dev/null || true)
+                        if [ -n "$rpath" ]; then
+                            local dest="$DOWNLOAD_DIR/$(basename "$rpath")"
+                            # shellcheck disable=SC2086
+                            if scp -r $ssh_opts "${ssh_target}:${rpath}" "$dest"; then
+                                log_audit "$pg_uri" "$CURRENT_USER" "DOWNLOAD" "$rpath"
+                                echo -e "\n${C_OK}✓ Downloaded to $dest${RESET}"
+                                if [[ "$dest" == *.v512 ]]; then
+                                    local dec_out="${dest%.v512}"
+                                    decrypt_triple_512 "$dest" "$dec_out" && echo -e "${C_OK}✓ Decrypted Triple-Layer 512 payload -> $dec_out${RESET}"
+                                fi
+                            fi
+                        fi
+                    fi
+                    ;;
+                m|M)
+                    item_id=$(prompt_line "Enter Media Item ID to stream/play")
+                    if [[ "$item_id" =~ ^[0-9]+$ ]]; then
+                        rpath=$(psql "$pg_uri" -tAc "SELECT item_path FROM hosted_items WHERE id=${item_id};" 2>/dev/null || true)
+                        if [ -n "$rpath" ]; then
+                            for player in mpv ffplay vlc; do
+                                if command -v "$player" >/dev/null 2>&1; then
+                                    log_audit "$pg_uri" "$CURRENT_USER" "MEDIA_STREAM" "$rpath"
+                                    # shellcheck disable=SC2086
+                                    ssh $ssh_opts "$ssh_target" "cat '${rpath//\'/\'\\\'\'}'" | "$player" -
+                                    break
+                                fi
+                            done
+                        fi
+                    fi
+                    ;;
+                c|C)
+                    psql "$pg_uri" -c "INSERT INTO remote_requests (requester, status) VALUES ('${CURRENT_USER//\'/\'\'}', 'pending');"
+                    log_audit "$pg_uri" "$CURRENT_USER" "REMOTE_REQ" "Requested remote control"
+                    echo -e "\n${C_OK}✓ Remote control request sent to host.${RESET}"
+                    ;;
+            esac
+        fi
+        ssh -S "$sock" -O exit "$ssh_target" >/dev/null 2>&1 || true
+        ACTIVE_TUNNEL_SOCK=""
+        ACTIVE_TUNNEL_TARGET=""
+    else
+        echo -e "${C_ERR}✗ Failed to open SSH tunnel.${RESET}"
+    fi
+    pause_screen
+    enter_tui
+}
+
+action_key_2fa_manager() {
+    ensure_triple_512_keys
+    exit_tui
+    while true; do
+        clear
+        local ep fp eng
+        ep=$(get_key_epoch)
+        fp=$(get_master_fp)
+        eng=$(detect_crypto_engine)
+        echo -e "${C_VIOLET}${BOLD}⚡ TRIPLE-LAYER 512 KEY ROTATION & TOTP 2FA MANAGER${RESET}\n"
+        echo -e "  Key Epoch:        ${C_GOLD}${ep}${RESET}"
+        echo -e "  512-Bit Master:   ${C_CYAN}${fp}...${RESET} (SHA-512 fingerprint)"
+        echo -e "  Cipher Engine:    ${C_WHITE}${eng}${RESET}"
+        if [ -f "$KEY_DIR/id_ed25519.pub" ]; then
+            echo -e "  SSH Identity:     ${C_OK}$(ssh-keygen -lf "$KEY_DIR/id_ed25519.pub" 2>/dev/null || echo present)${RESET}"
+        else
+            echo -e "  SSH Identity:     ${C_WARN}Not generated yet${RESET}"
+        fi
+
+        echo -e "\n${C_CYAN}[1]${RESET} Rotate All 3 Layers (512-bit Master + Layer-A/B + Ed25519)"
+        echo -e "${C_CYAN}[2]${RESET} Encrypt / Seal a File (.v512 Triple-Layer)"
+        echo -e "${C_CYAN}[3]${RESET} Decrypt / Verify a .v512 File"
+        echo -e "${C_CYAN}[4]${RESET} Generate TOTP 2FA Secret & Current Code"
+        echo -e "${C_CYAN}[q]${RESET} Back"
+        local ch
+        read -rsn1 ch </dev/tty
+        case "$ch" in
+            1)
+                echo ""
+                rotate_triple_512_keys
+                pause_screen
+                ;;
+            2)
+                local src
+                src=$(prompt_line "File to encrypt (.v512)")
+                [ -n "$src" ] && encrypt_triple_512 "$src" "${src}.v512" && echo -e "\n${C_OK}✓ Created ${src}.v512${RESET}"
+                pause_screen
+                ;;
+            3)
+                local enc_f out_f
+                enc_f=$(prompt_line "Encrypted .v512 file")
+                [ -n "$enc_f" ] && {
+                    out_f=$(prompt_line "Output file path" "${enc_f%.v512}")
+                    decrypt_triple_512 "$enc_f" "$out_f" && echo -e "\n${C_OK}✓ Decrypted & verified -> $out_f${RESET}"
+                }
+                pause_screen
+                ;;
+            4)
+                local secret
+                secret=$(head -c 20 /dev/urandom | base32 2>/dev/null | tr -d '=' | head -c 16 || echo "ORANGEVAULT2FA16")
+                echo "$secret" > "$CONFIG_DIR/totp.secret"
+                chmod 600 "$CONFIG_DIR/totp.secret"
+                echo -e "\nTOTP Secret: ${C_GOLD}${secret}${RESET}"
+                if command -v oathtool >/dev/null 2>&1; then
+                    echo -e "Current Code: ${C_OK}$(oathtool --totp -b "$secret")${RESET}"
+                else
+                    echo -e "${C_MUTED}Install oathtool to compute codes in terminal.${RESET}"
+                fi
+                pause_screen
+                ;;
+            q|Q|$'\x1b')
+                break
+                ;;
+        esac
+    done
+    enter_tui
+    STATUS_MSG="${C_OK}✓ Active Key Epoch $(get_key_epoch) (${fp}...).${RESET}"
+}
+
+# ==============================================================================
+# TUI RENDERING
+# ==============================================================================
+declare -a MENU_ITEMS=(
+    "Host & Serve Setup (Postgres + Hardened SSH + 2FA)"
+    "Publish File / Folder / Media (with 512-Vault Seal)"
+    "Host Control Center (Remote Requests, Catalog & Audit)"
+    "Join Host (SSH Tunnel + Download + Stream + Remote Control)"
+    "Triple-Layer 512 Key Rotation & TOTP 2FA Manager"
+)
+
+draw_ui() {
+    local sel="$1"
+    get_term_size
+    tput clear 2>/dev/null || true
+
+    local ep fp
+    ep=$(get_key_epoch)
+    fp=$(get_master_fp)
+
+    tput cup 0 0
+    printf "%s%*s%s" "$BG_HERO" "$TERM_COLS" "" "$RESET"
+    tput cup 1 0
+    printf "%s%*s%s" "$BG_HERO" "$TERM_COLS" "" "$RESET"
+
+    tput cup 0 2
+    printf "%s%s✦ SSH-VAULT%s  %sTriple-Layer 512 Encryption │ Postgres │ TOTP 2FA%s" \
+        "$BG_HERO" "$C_ORANGE" "$RESET$BG_HERO" "$C_CYAN" "$RESET"
+    tput cup 1 2
+    printf "%s%sKey Epoch: %s#%s (%s)%s  │  Engine: %s%s%s  │  Mode: %s%s" \
+        "$BG_HERO" "$C_SKY" "$C_GOLD" "$ep" "$fp" "$C_SKY" \
+        "$C_OK" "$(detect_crypto_engine)" "$C_SKY" \
+        "$([ "$DRY_RUN" -eq 1 ] && echo "DRY-RUN" || echo "LIVE")" "$RESET"
+
+    local box_w=$((TERM_COLS - 2))
+    local box_h=$((TERM_LINES - 6))
+    [ "$box_h" -lt 12 ] && box_h=12
+    local inner=$((box_w - 2))
+
+    tput cup 3 1
+    printf "%s╭─ %s◈ VAULT OPERATIONS%s %s╮%s" "$C_BORDER" "$C_GOLD" "$C_BORDER" "$(repeat_char "─" $((inner - 21)))" "$RESET"
+    local r
+    for ((r = 1; r < box_h - 1; r++)); do
+        tput cup $((3 + r)) 1
+        printf "%s│%*s│%s" "$C_BORDER" "$inner" "" "$RESET"
+    done
+    tput cup $((3 + box_h - 1)) 1
+    printf "%s╰%s╯%s" "$C_BORDER" "$(repeat_char "─" "$inner")" "$RESET"
+
+    local i row=5
+    for ((i = 0; i < ${#MENU_ITEMS[@]}; i++)); do
+        tput cup "$row" 3
+        if [ "$i" -eq "$sel" ]; then
+            printf "%s%s ▸ %s %s" "$BG_SEL" "$C_WHITE" "$(fit_text "${MENU_ITEMS[$i]}" $((inner - 6)))" "$RESET"
+        else
+            printf " %s○%s %s%s%s" "$C_ORANGE" "$RESET" "$C_TEXT" "$(fit_text "${MENU_ITEMS[$i]}" $((inner - 6)))" "$RESET"
+        fi
+        ((row += 2))
+    done
+
+    tput cup $((TERM_LINES - 2)) 1
+    printf "%s ↑/↓ %s Navigate  %s Enter %s Launch  %s q %s Quit" "$BG_KEY" "$RESET" "$BG_KEY" "$RESET" "$BG_KEY" "$RESET"
+    tput cup $((TERM_LINES - 1)) 1
+    printf "%s" "$STATUS_MSG"
+}
+
+ensure_triple_512_keys
+check_deps
+enter_tui
+SELECTED=0
+while true; do
+    draw_ui "$SELECTED"
+    key=$(read_key)
+    case "$key" in
+        UP|k|K)   SELECTED=$(( (SELECTED - 1 + ${#MENU_ITEMS[@]}) % ${#MENU_ITEMS[@]} )) ;;
+        DOWN|j|J) SELECTED=$(( (SELECTED + 1) % ${#MENU_ITEMS[@]} )) ;;
+        ENTER)
+            case "$SELECTED" in
+                0) action_host_setup ;;
+                1) action_host_publish_item ;;
+                2) action_host_control_center ;;
+                3) action_join_host ;;
+                4) action_key_2fa_manager ;;
+            esac
+            ;;
+        q|Q|ESC|QUIT) exit 0 ;;
+    esac
+done

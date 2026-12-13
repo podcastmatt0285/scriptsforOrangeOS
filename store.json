@@ -1,3 +1,10 @@
 {
-  "scripts": []
+  "scripts": [
+    {
+      "name": "ssh-vault",
+      "description": "Secure SSH + Postgres + TOTP 2FA file/media hosting, downloading, and remote control client.",
+      "tag_prefix": "ssh-vault-v",
+      "asset_name": "ssh-vault"
+    }
+  ]
 }
