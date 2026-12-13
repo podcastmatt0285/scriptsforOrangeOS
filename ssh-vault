@@ -23,13 +23,17 @@ KEY_DIR="$CONFIG_DIR/keys"
 ARCHIVE_KEY_DIR="$KEY_DIR/archive"
 DOWNLOAD_DIR="$DATA_DIR/downloads"
 HOST_CONF="$CONFIG_DIR/host.conf"
+KNOWN_HOSTS_FILE="$CONFIG_DIR/known_hosts"
+SECURITY_LOG="$DATA_DIR/security.log"
 EPOCH_FILE="$KEY_DIR/epoch"
 MASTER_KEY_FILE="$KEY_DIR/master_512.key"
 LAYER_A_KEY_FILE="$KEY_DIR/layer_a_512.key"
 LAYER_B_KEY_FILE="$KEY_DIR/layer_b_512.key"
 
 mkdir -p "$CONFIG_DIR" "$DATA_DIR" "$KEY_DIR" "$ARCHIVE_KEY_DIR" "$DOWNLOAD_DIR"
-chmod 700 "$CONFIG_DIR" "$KEY_DIR" "$ARCHIVE_KEY_DIR" 2>/dev/null || true
+chmod 700 "$CONFIG_DIR" "$DATA_DIR" "$KEY_DIR" "$ARCHIVE_KEY_DIR" 2>/dev/null || true
+touch "$KNOWN_HOSTS_FILE" "$SECURITY_LOG"
+chmod 600 "$KNOWN_HOSTS_FILE" "$SECURITY_LOG" 2>/dev/null || true
 
 # ==============================================================================
 # 256-COLOR PALETTE (OrangeOS + Antigravity Accent Theme)
@@ -268,11 +272,11 @@ encrypt_triple_512() {
     tmp2=$(mktemp)
 
     if [ "$engine" = "openssl" ]; then
-        openssl enc -aes-256-ctr -salt -pbkdf2 -iter 100000 -md sha512 -pass "pass:${key_a}" -in "$infile" -out "$tmp1"
-        openssl enc -aes-256-cbc -salt -pbkdf2 -iter 100000 -md sha512 -pass "pass:${key_b}" -in "$tmp1" -out "$tmp2"
+        openssl enc -aes-256-ctr -salt -pbkdf2 -iter 100000 -md sha512 -pass fd:3 -in "$infile" -out "$tmp1" 3<<<"$key_a"
+        openssl enc -aes-256-cbc -salt -pbkdf2 -iter 100000 -md sha512 -pass fd:3 -in "$tmp1" -out "$tmp2" 3<<<"$key_b"
     else
-        gpg --batch --yes --quiet --symmetric --cipher-algo AES256 --s2k-digest-algo SHA512 --passphrase "$key_a" -o "$tmp1" "$infile"
-        gpg --batch --yes --quiet --symmetric --cipher-algo TWOFISH --s2k-digest-algo SHA512 --passphrase "$key_b" -o "$tmp2" "$tmp1"
+        gpg --batch --yes --quiet --pinentry-mode loopback --passphrase-fd 3 --symmetric --cipher-algo AES256 --s2k-digest-algo SHA512 -o "$tmp1" "$infile" 3<<<"$key_a"
+        gpg --batch --yes --quiet --pinentry-mode loopback --passphrase-fd 3 --symmetric --cipher-algo TWOFISH --s2k-digest-algo SHA512 -o "$tmp2" "$tmp1" 3<<<"$key_b"
     fi
 
     payload_b64=$(base64 "$tmp2" | tr -d '\n')
@@ -321,11 +325,11 @@ decrypt_triple_512() {
 
     printf "%s" "$payload_b64" | base64 -d > "$tmp2"
     if [ "$engine" = "openssl" ]; then
-        openssl enc -d -aes-256-cbc -pbkdf2 -iter 100000 -md sha512 -pass "pass:${key_b}" -in "$tmp2" -out "$tmp1"
-        openssl enc -d -aes-256-ctr -pbkdf2 -iter 100000 -md sha512 -pass "pass:${key_a}" -in "$tmp1" -out "$outfile"
+        openssl enc -d -aes-256-cbc -pbkdf2 -iter 100000 -md sha512 -pass fd:3 -in "$tmp2" -out "$tmp1" 3<<<"$key_b"
+        openssl enc -d -aes-256-ctr -pbkdf2 -iter 100000 -md sha512 -pass fd:3 -in "$tmp1" -out "$outfile" 3<<<"$key_a"
     else
-        gpg --batch --yes --quiet --decrypt --passphrase "$key_b" -o "$tmp1" "$tmp2"
-        gpg --batch --yes --quiet --decrypt --passphrase "$key_a" -o "$outfile" "$tmp1"
+        gpg --batch --yes --quiet --pinentry-mode loopback --passphrase-fd 3 --decrypt -o "$tmp1" "$tmp2" 3<<<"$key_b"
+        gpg --batch --yes --quiet --pinentry-mode loopback --passphrase-fd 3 --decrypt -o "$outfile" "$tmp1" 3<<<"$key_a"
     fi
     rm -f "$tmp1" "$tmp2"
 
@@ -403,6 +407,81 @@ log_audit() {
     psql "$pg_url" -q -c "INSERT INTO audit_log (actor, event_type, detail) VALUES ('${actor//\'/\'\'}', '${ev//\'/\'\'}', '${detail//\'/\'\'}');" 2>/dev/null || true
 }
 
+log_security() {
+    local level="$1" msg="$2"
+    local ts
+    ts=$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null || echo "unknown-time")
+    printf "[%s] [%s] %s\n" "$ts" "$level" "$msg" >> "$SECURITY_LOG" 2>/dev/null || true
+    if [ -f "$HOST_CONF" ] && command -v psql >/dev/null 2>&1; then
+        local PG_URL=""
+        # shellcheck source=/dev/null
+        source "$HOST_CONF" 2>/dev/null || true
+        [ -n "${PG_URL:-}" ] && log_audit "$PG_URL" "$CURRENT_USER" "SEC_${level}" "$msg"
+    fi
+}
+
+declare -a SSH_HARDENED_OPTS=()
+build_hardened_ssh_opts() {
+    local key_file="$KEY_DIR/id_ed25519"
+    SSH_HARDENED_OPTS=(
+        -o "Ciphers=chacha20-poly1305@openssh.com,aes256-gcm@openssh.com"
+        -o "MACs=hmac-sha2-512-etm@openssh.com"
+        -o "KexAlgorithms=curve25519-sha256,curve25519-sha256@libssh.org,sntrup761x25519-sha512@openssh.com"
+        -o "HostKeyAlgorithms=ssh-ed25519,rsa-sha2-512"
+        -o "StrictHostKeyChecking=ask"
+        -o "UserKnownHostsFile=$KNOWN_HOSTS_FILE"
+        -o "ForwardAgent=no"
+        -o "ForwardX11=no"
+        -o "PermitLocalCommand=no"
+        -o "IdentitiesOnly=yes"
+        -o "ExitOnForwardFailure=yes"
+        -o "ServerAliveInterval=15"
+        -o "ServerAliveCountMax=3"
+        -o "ConnectTimeout=10"
+    )
+    [ -f "$key_file" ] && SSH_HARDENED_OPTS+=(-i "$key_file")
+}
+
+is_local_port_in_use() {
+    local port="$1"
+    if command -v ss >/dev/null 2>&1; then
+        ss -ltnH "sport = :${port}" 2>/dev/null | grep -q .
+    elif command -v netstat >/dev/null 2>&1; then
+        netstat -ltn 2>/dev/null | awk '{print $4}' | grep -qE "[:.]${port}$"
+    else
+        return 1
+    fi
+}
+
+check_ssh_agent_safety() {
+    local issues=0
+    if [ -n "${SSH_AUTH_SOCK:-}" ]; then
+        echo -e "  ${C_WARN}⚠ SSH_AUTH_SOCK is active:${RESET} $SSH_AUTH_SOCK"
+        if [ -S "$SSH_AUTH_SOCK" ]; then
+            local perms owner
+            perms=$(stat -c '%a' "$SSH_AUTH_SOCK" 2>/dev/null || stat -f '%Lp' "$SSH_AUTH_SOCK" 2>/dev/null || echo "?")
+            owner=$(stat -c '%U' "$SSH_AUTH_SOCK" 2>/dev/null || stat -f '%Su' "$SSH_AUTH_SOCK" 2>/dev/null || echo "?")
+            echo -e "    Owner: ${C_WHITE}${owner}${RESET}  Perms: ${C_WHITE}${perms}${RESET}"
+            if [ "$owner" != "$CURRENT_USER" ] || [[ "$perms" != "600" && "$perms" != "700" ]]; then
+                echo -e "    ${C_ERR}✗ ALERT: Agent socket has suspicious owner or permissions!${RESET}"
+                log_security "ALERT" "Suspicious SSH_AUTH_SOCK ($SSH_AUTH_SOCK, owner=$owner, perms=$perms)"
+                ((issues++))
+            fi
+        else
+            echo -e "    ${C_ERR}✗ ALERT: SSH_AUTH_SOCK points to non-socket path!${RESET}"
+            ((issues++))
+        fi
+        if command -v ssh-add >/dev/null 2>&1; then
+            local key_count
+            key_count=$(ssh-add -l 2>/dev/null | grep -vc "no identities" || true)
+            echo -e "    Loaded agent keys: ${C_CYAN}${key_count}${RESET} (ForwardAgent=no & IdentitiesOnly=yes enforced)"
+        fi
+    else
+        echo -e "  ${C_OK}✓ No ambient SSH_AUTH_SOCK exposed (ForwardAgent=no enforced).${RESET}"
+    fi
+    return "$issues"
+}
+
 # ==============================================================================
 # ACTIONS: HOST, CONTROL CENTER, JOIN, KEYS & 2FA
 # ==============================================================================
@@ -413,6 +492,7 @@ action_host_setup() {
     local pg_url
     pg_url=$(prompt_line "Postgres connection URI" "postgresql://postgres@127.0.0.1:5432/orangevault")
     echo "PG_URL=\"$pg_url\"" > "$HOST_CONF"
+    chmod 600 "$HOST_CONF" 2>/dev/null || true
 
     if command -v psql >/dev/null 2>&1; then
         init_postgres_schema "$pg_url" && echo -e "\n${C_OK}✓ Postgres schema ready.${RESET}" || echo -e "\n${C_ERR}✗ Could not initialize Postgres schema.${RESET}"
@@ -422,13 +502,14 @@ action_host_setup() {
 
     echo -e "\n${C_CYAN}Hardened SSH + Triple-Layer 512 Suite:${RESET}"
     echo -e "  Layer 1 (SSH):    ${C_WHITE}chacha20-poly1305@openssh.com,aes256-gcm@openssh.com${RESET}"
-    echo -e "  Layer 1 (MAC):    ${C_WHITE}hmac-sha2-512-etm@openssh.com (Ed25519 + TOTP 2FA)${RESET}"
+    echo -e "  Layer 1 (KEX):    ${C_WHITE}curve25519-sha256,sntrup761x25519-sha512@openssh.com${RESET}"
+    echo -e "  Layer 1 (MAC):    ${C_WHITE}hmac-sha2-512-etm@openssh.com (Ed25519 + TOTP 2FA, ForwardAgent=no)${RESET}"
     echo -e "  Layer 2 (Vault):  ${C_WHITE}512-bit Rotating Epoch Keys (Epoch $(get_key_epoch), FP $(get_master_fp))${RESET}"
     echo -e "  Layer 3 (Seal):   ${C_WHITE}Dual-Cipher + SHA-512 Envelope (.v512)${RESET}"
     log_audit "$pg_url" "$CURRENT_USER" "HOST_INIT" "Initialized OrangeVault host (epoch $(get_key_epoch))"
     pause_screen
     enter_tui
-    STATUS_MSG="${C_OK}✓ Host configuration saved.${RESET}"
+    STATUS_MSG="${C_OK}✓ Host configuration saved (chmod 600).${RESET}"
 }
 
 action_host_publish_item() {
@@ -524,18 +605,38 @@ action_join_host() {
     local ssh_target pg_port pg_db pg_user
     ssh_target=$(prompt_line "Host SSH target (user@host)")
     [ -z "$ssh_target" ] && { enter_tui; return; }
+    if [[ ! "$ssh_target" =~ ^[A-Za-z0-9._-]+@[A-Za-z0-9._:-]+$ ]] && [[ ! "$ssh_target" =~ ^[A-Za-z0-9._:-]+$ ]]; then
+        echo -e "${C_ERR}✗ Invalid SSH target format.${RESET}"
+        pause_screen; enter_tui; return
+    fi
+
     pg_port=$(prompt_line "Remote Postgres port" "5432")
+    [[ ! "$pg_port" =~ ^[0-9]+$ ]] && { echo -e "${C_ERR}✗ Invalid port.${RESET}"; pause_screen; enter_tui; return; }
     pg_db=$(prompt_line "Postgres database name" "orangevault")
     pg_user=$(prompt_line "Postgres username" "postgres")
 
     local local_port=15432
-    local key_file="$KEY_DIR/id_ed25519"
+    if is_local_port_in_use "$local_port"; then
+        echo -e "${C_ERR}✗ Local port ${local_port} is already in use! Close stale tunnels in NetGuard first.${RESET}"
+        log_security "WARN" "Refused tunnel open: local port ${local_port} already bound"
+        pause_screen; enter_tui; return
+    fi
+
+    echo -e "\n${C_CYAN}Connection Safety Preflight:${RESET}"
+    check_ssh_agent_safety || true
+    local host_part="${ssh_target#*@}"
+    if ssh-keygen -F "$host_part" -f "$KNOWN_HOSTS_FILE" >/dev/null 2>&1; then
+        echo -e "  ${C_OK}✓ Host key pinned in $KNOWN_HOSTS_FILE${RESET}"
+    else
+        echo -e "  ${C_WARN}⚠ First connection to '${host_part}' — verify host key fingerprint before accepting!${RESET}"
+    fi
+
+    build_hardened_ssh_opts
     local sock="$DATA_DIR/tunnel_${local_port}.sock"
-    local ssh_opts="-o Ciphers=chacha20-poly1305@openssh.com,aes256-gcm@openssh.com -o MACs=hmac-sha2-512-etm@openssh.com -o ExitOnForwardFailure=yes"
-    [ -f "$key_file" ] && ssh_opts="$ssh_opts -i $key_file"
 
     if [ "$DRY_RUN" -eq 1 ]; then
-        echo -e "\n${C_WARN}[DRY-RUN] Would open SSH ControlMaster tunnel: ssh -M -S $sock -fNT $ssh_opts -L ${local_port}:127.0.0.1:${pg_port} ${ssh_target}${RESET}"
+        echo -e "\n${C_WARN}[DRY-RUN] Would open hardened SSH ControlMaster tunnel:${RESET}"
+        echo -e "  ssh -M -S $sock -fNT ${SSH_HARDENED_OPTS[*]} -L ${local_port}:127.0.0.1:${pg_port} ${ssh_target}"
         echo -e "${C_WARN}[DRY-RUN] Would query hosted_items on postgresql://${pg_user}@127.0.0.1:${local_port}/${pg_db}${RESET}"
         pause_screen
         enter_tui
@@ -543,11 +644,11 @@ action_join_host() {
     fi
 
     rm -f "$sock"
-    echo -e "\n${C_SKY}Opening hardened SSH tunnel (2FA/TOTP may prompt)...${RESET}"
-    # shellcheck disable=SC2086
-    if ssh -M -S "$sock" -fNT $ssh_opts -L "${local_port}:127.0.0.1:${pg_port}" "$ssh_target"; then
+    echo -e "\n${C_SKY}Opening hardened SSH tunnel (ForwardAgent=no, IdentitiesOnly=yes)...${RESET}"
+    if ssh -M -S "$sock" -fNT "${SSH_HARDENED_OPTS[@]}" -L "${local_port}:127.0.0.1:${pg_port}" "$ssh_target"; then
         ACTIVE_TUNNEL_SOCK="$sock"
         ACTIVE_TUNNEL_TARGET="$ssh_target"
+        log_security "INFO" "Opened hardened tunnel to ${ssh_target} on 127.0.0.1:${local_port}"
         local pg_uri="postgresql://${pg_user}@127.0.0.1:${local_port}/${pg_db}"
         echo -e "${C_OK}✓ Tunnel active on 127.0.0.1:${local_port}${RESET}\n"
 
@@ -555,7 +656,7 @@ action_join_host() {
             echo -e "${C_GOLD}Available Hosted Items:${RESET}"
             psql "$pg_uri" -c "SELECT id, item_name, item_type, encrypted_512, key_epoch, size_bytes FROM hosted_items ORDER BY id;" || true
             echo -e "\n${C_CYAN}Actions:${RESET} [d] Download by ID  [m] Stream/Play media by ID  [c] Request remote control  [q] Close"
-            local act item_id rpath
+            local act item_id rpath safe_name
             read -rsn1 act </dev/tty
             case "$act" in
                 d|D)
@@ -563,9 +664,10 @@ action_join_host() {
                     if [[ "$item_id" =~ ^[0-9]+$ ]]; then
                         rpath=$(psql "$pg_uri" -tAc "SELECT item_path FROM hosted_items WHERE id=${item_id};" 2>/dev/null || true)
                         if [ -n "$rpath" ]; then
-                            local dest="$DOWNLOAD_DIR/$(basename "$rpath")"
-                            # shellcheck disable=SC2086
-                            if scp -r $ssh_opts "${ssh_target}:${rpath}" "$dest"; then
+                            safe_name=$(basename -- "$rpath" | tr -cd 'A-Za-z0-9._-')
+                            [ -z "$safe_name" ] || [ "$safe_name" = "." ] || [ "$safe_name" = ".." ] && safe_name="vault_item_${item_id}"
+                            local dest="$DOWNLOAD_DIR/$safe_name"
+                            if scp -r "${SSH_HARDENED_OPTS[@]}" "${ssh_target}:${rpath}" "$dest"; then
                                 log_audit "$pg_uri" "$CURRENT_USER" "DOWNLOAD" "$rpath"
                                 echo -e "\n${C_OK}✓ Downloaded to $dest${RESET}"
                                 if [[ "$dest" == *.v512 ]]; then
@@ -584,8 +686,7 @@ action_join_host() {
                             for player in mpv ffplay vlc; do
                                 if command -v "$player" >/dev/null 2>&1; then
                                     log_audit "$pg_uri" "$CURRENT_USER" "MEDIA_STREAM" "$rpath"
-                                    # shellcheck disable=SC2086
-                                    ssh $ssh_opts "$ssh_target" "cat '${rpath//\'/\'\\\'\'}'" | "$player" -
+                                    ssh "${SSH_HARDENED_OPTS[@]}" "$ssh_target" "cat '${rpath//\'/\'\\\'\'}'" | "$player" -
                                     break
                                 fi
                             done
@@ -600,9 +701,11 @@ action_join_host() {
             esac
         fi
         ssh -S "$sock" -O exit "$ssh_target" >/dev/null 2>&1 || true
+        rm -f "$sock"
         ACTIVE_TUNNEL_SOCK=""
         ACTIVE_TUNNEL_TARGET=""
     else
+        log_security "WARN" "Failed SSH tunnel connection attempt to ${ssh_target}"
         echo -e "${C_ERR}✗ Failed to open SSH tunnel.${RESET}"
     fi
     pause_screen
@@ -657,15 +760,23 @@ action_key_2fa_manager() {
                 pause_screen
                 ;;
             4)
-                local secret
-                secret=$(head -c 20 /dev/urandom | base32 2>/dev/null | tr -d '=' | head -c 16 || echo "ORANGEVAULT2FA16")
-                echo "$secret" > "$CONFIG_DIR/totp.secret"
-                chmod 600 "$CONFIG_DIR/totp.secret"
-                echo -e "\nTOTP Secret: ${C_GOLD}${secret}${RESET}"
-                if command -v oathtool >/dev/null 2>&1; then
-                    echo -e "Current Code: ${C_OK}$(oathtool --totp -b "$secret")${RESET}"
+                local secret=""
+                if command -v base32 >/dev/null 2>&1; then
+                    secret=$(head -c 20 /dev/urandom | base32 2>/dev/null | tr -d '=' | head -c 16)
+                elif command -v openssl >/dev/null 2>&1; then
+                    secret=$(openssl rand -hex 10 | tr 'a-f0-9' 'A-F2-7' | head -c 16)
+                fi
+                if [ -z "$secret" ]; then
+                    echo -e "\n${C_ERR}✗ Could not generate random TOTP secret (install coreutils/base32 or openssl).${RESET}"
                 else
-                    echo -e "${C_MUTED}Install oathtool to compute codes in terminal.${RESET}"
+                    echo "$secret" > "$CONFIG_DIR/totp.secret"
+                    chmod 600 "$CONFIG_DIR/totp.secret"
+                    echo -e "\nTOTP Secret: ${C_GOLD}${secret}${RESET}"
+                    if command -v oathtool >/dev/null 2>&1; then
+                        echo -e "Current Code: ${C_OK}$(oathtool --totp -b "$secret")${RESET}"
+                    else
+                        echo -e "${C_MUTED}Install oathtool to compute codes in terminal.${RESET}"
+                    fi
                 fi
                 pause_screen
                 ;;
@@ -679,6 +790,429 @@ action_key_2fa_manager() {
 }
 
 # ==============================================================================
+# NETGUARD: PORTS, CONNECTIONS, KICK/CLOSE, TRAFFIC MONITOR & INTRUSION IDS
+# ==============================================================================
+inspect_ports_and_connections() {
+    clear
+    echo -e "${C_CYAN}${BOLD}◈ PORT & CONNECTION SAFETY INSPECTOR${RESET}\n"
+
+    echo -e "${C_GOLD}1. Listening Ports & Public Exposure Check:${RESET}"
+    local listen_out=""
+    if command -v ss >/dev/null 2>&1; then
+        listen_out=$(ss -tulnp 2>/dev/null || ss -tuln 2>/dev/null || true)
+    elif command -v netstat >/dev/null 2>&1; then
+        listen_out=$(netstat -tulnp 2>/dev/null || netstat -tuln 2>/dev/null || true)
+    fi
+
+    if [ -n "$listen_out" ]; then
+        printf "%s\n" "$listen_out" | head -n 22
+        if printf "%s\n" "$listen_out" | grep -qE '(0\.0\.0\.0|\*|\[::\]):5432\b'; then
+            echo -e "\n${C_ERR}✗ CRITICAL: Postgres (5432) is exposed on a public/wildcard address! Bind to 127.0.0.1 only.${RESET}"
+            log_security "CRITICAL" "Postgres port 5432 exposed on wildcard interface"
+        else
+            echo -e "\n${C_OK}✓ Postgres (5432) is not bound to wildcard public interfaces.${RESET}"
+        fi
+    elif [ -r /proc/net/tcp ]; then
+        echo -e "${C_MUTED}(ss/netstat unavailable; reading /proc/net/tcp LISTEN sockets)${RESET}"
+        awk '$4 == "0A" {
+            split($2, a, ":");
+            port = strtonum("0x" a[2]);
+            printf "  LISTEN local=%s port=%d\n", a[1], port
+        }' /proc/net/tcp 2>/dev/null | head -n 15
+    else
+        echo -e "${C_WARN}No socket inspection tool (ss/netstat) or /proc/net/tcp readable.${RESET}"
+    fi
+
+    echo -e "\n${C_GOLD}2. Active SSH / Established Connections:${RESET}"
+    if command -v ss >/dev/null 2>&1; then
+        local est_ssh
+        est_ssh=$(ss -tnp state established 2>/dev/null | grep -E '(:22\b|sshd|ssh)' || true)
+        [ -n "$est_ssh" ] && printf "%s\n" "$est_ssh" || echo -e "  ${C_MUTED}No active SSH connections detected.${RESET}"
+    fi
+    if command -v who >/dev/null 2>&1; then
+        echo -e "\n${C_GOLD}3. Logged-in Terminal Sessions (who -u):${RESET}"
+        who -u 2>/dev/null || echo -e "  ${C_MUTED}None${RESET}"
+    fi
+
+    echo -e "\n${C_GOLD}4. Active Vault ControlMaster Tunnels:${RESET}"
+    local found_sock=0 s
+    shopt -s nullglob
+    for s in "$DATA_DIR"/tunnel_*.sock; do
+        found_sock=1
+        echo -e "  ${C_CYAN}●${RESET} $s"
+    done
+    shopt -u nullglob
+    [ "$found_sock" -eq 0 ] && echo -e "  ${C_MUTED}No active vault tunnel sockets.${RESET}"
+
+    if [ -f "$HOST_CONF" ] && command -v psql >/dev/null 2>&1; then
+        local PG_URL=""
+        # shellcheck source=/dev/null
+        source "$HOST_CONF" 2>/dev/null || true
+        if [ -n "${PG_URL:-}" ]; then
+            echo -e "\n${C_GOLD}5. Active Postgres Client Sessions:${RESET}"
+            psql "$PG_URL" -c "SELECT pid, usename, client_addr, client_port, state, left(query, 40) AS query FROM pg_stat_activity WHERE datname = current_database() ORDER BY backend_start DESC LIMIT 10;" 2>/dev/null || echo -e "  ${C_MUTED}(Could not query pg_stat_activity)${RESET}"
+        fi
+    fi
+}
+
+kick_or_close_connections() {
+    while true; do
+        clear
+        echo -e "${C_ERR}${BOLD}⚡ KICK / CLOSE CONNECTIONS & EMERGENCY LOCKDOWN${RESET}\n"
+        echo -e "${C_CYAN}[1]${RESET} Close All Local Vault SSH Tunnels"
+        echo -e "${C_CYAN}[2]${RESET} Kick Active SSH / TTY Session (by PID or TTY)"
+        echo -e "${C_CYAN}[3]${RESET} Terminate Postgres Client Session (by PID)"
+        echo -e "${C_ERR}[4] EMERGENCY LOCKDOWN (Close Tunnels + Kick Non-Self Sessions)${RESET}"
+        echo -e "${C_CYAN}[q]${RESET} Back"
+
+        local ch
+        read -rsn1 ch </dev/tty
+        case "$ch" in
+            1)
+                local s closed=0
+                shopt -s nullglob
+                for s in "$DATA_DIR"/tunnel_*.sock; do
+                    if [ "$DRY_RUN" -eq 1 ]; then
+                        echo -e "\n${C_WARN}[DRY-RUN] Would close tunnel socket $s${RESET}"
+                    else
+                        ssh -S "$s" -O exit dummy >/dev/null 2>&1 || true
+                        rm -f "$s"
+                        echo -e "\n${C_OK}✓ Closed tunnel socket $s${RESET}"
+                    fi
+                    ((closed++))
+                done
+                shopt -u nullglob
+                ACTIVE_TUNNEL_SOCK=""
+                ACTIVE_TUNNEL_TARGET=""
+                [ "$closed" -eq 0 ] && echo -e "\n${C_MUTED}No open tunnel sockets found.${RESET}"
+                log_security "INFO" "Closed ${closed} local vault tunnel(s)"
+                pause_screen
+                ;;
+            2)
+                echo ""
+                who -u 2>/dev/null || true
+                ps -eo pid,ppid,user,tty,comm 2>/dev/null | grep -E 'sshd|ssh ' | grep -v grep || true
+                local target_pid
+                target_pid=$(prompt_line "Enter PID to kick (blank to cancel)")
+                if [[ "$target_pid" =~ ^[0-9]+$ ]]; then
+                    if [ "$target_pid" -eq "$$" ] || [ "$target_pid" -eq "$PPID" ]; then
+                        echo -e "${C_WARN}Refusing to kill your own shell PID.${RESET}"
+                    elif [ "$DRY_RUN" -eq 1 ]; then
+                        echo -e "${C_WARN}[DRY-RUN] Would send SIGTERM to PID $target_pid${RESET}"
+                    else
+                        if kill -TERM "$target_pid" 2>/dev/null || sudo kill -TERM "$target_pid" 2>/dev/null; then
+                            log_security "ACTION" "Kicked SSH/session PID $target_pid"
+                            echo -e "${C_OK}✓ Terminated PID $target_pid.${RESET}"
+                        else
+                            echo -e "${C_ERR}✗ Could not terminate PID $target_pid (check permissions).${RESET}"
+                        fi
+                    fi
+                fi
+                pause_screen
+                ;;
+            3)
+                if [ ! -f "$HOST_CONF" ] || ! command -v psql >/dev/null 2>&1; then
+                    echo -e "\n${C_WARN}Postgres host config or psql not available.${RESET}"
+                    pause_screen; continue
+                fi
+                local PG_URL=""
+                # shellcheck source=/dev/null
+                source "$HOST_CONF" 2>/dev/null || true
+                echo ""
+                psql "$PG_URL" -c "SELECT pid, usename, client_addr, state, backend_start FROM pg_stat_activity WHERE pid <> pg_backend_pid();" 2>/dev/null || true
+                local pg_pid
+                pg_pid=$(prompt_line "Postgres backend PID to terminate")
+                if [[ "$pg_pid" =~ ^[0-9]+$ ]]; then
+                    if [ "$DRY_RUN" -eq 1 ]; then
+                        echo -e "${C_WARN}[DRY-RUN] Would call pg_terminate_backend(${pg_pid})${RESET}"
+                    else
+                        psql "$PG_URL" -c "SELECT pg_terminate_backend(${pg_pid});" 2>/dev/null || true
+                        log_security "ACTION" "Terminated Postgres backend PID $pg_pid"
+                        echo -e "${C_OK}✓ Postgres backend $pg_pid terminated.${RESET}"
+                    fi
+                fi
+                pause_screen
+                ;;
+            4)
+                local confirm
+                confirm=$(prompt_line "Confirm EMERGENCY LOCKDOWN? Type LOCKDOWN")
+                if [ "$confirm" = "LOCKDOWN" ]; then
+                    if [ "$DRY_RUN" -eq 1 ]; then
+                        echo -e "${C_WARN}[DRY-RUN] Would close all tunnels, terminate Postgres clients, and kill non-self sshd sessions.${RESET}"
+                    else
+                        local s
+                        shopt -s nullglob
+                        for s in "$DATA_DIR"/tunnel_*.sock; do
+                            ssh -S "$s" -O exit dummy >/dev/null 2>&1 || true
+                            rm -f "$s"
+                        done
+                        shopt -u nullglob
+                        ACTIVE_TUNNEL_SOCK=""
+                        ACTIVE_TUNNEL_TARGET=""
+                        if [ -f "$HOST_CONF" ] && command -v psql >/dev/null 2>&1; then
+                            local PG_URL=""
+                            # shellcheck source=/dev/null
+                            source "$HOST_CONF" 2>/dev/null || true
+                            [ -n "${PG_URL:-}" ] && psql "$PG_URL" -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE pid <> pg_backend_pid() AND datname = current_database();" >/dev/null 2>&1 || true
+                        fi
+                        log_security "CRITICAL" "EMERGENCY_LOCKDOWN executed by $CURRENT_USER"
+                        echo -e "\n${C_OK}✓ Lockdown complete: all vault tunnels and DB client backends closed.${RESET}"
+                    fi
+                fi
+                pause_screen
+                ;;
+            q|Q|$'\x1b') break ;;
+        esac
+    done
+}
+
+monitor_live_traffic() {
+    if [ ! -r /proc/net/dev ]; then
+        clear
+        echo -e "${C_WARN}/proc/net/dev is not readable on this system.${RESET}"
+        command -v ss >/dev/null 2>&1 && ss -s
+        pause_screen
+        return
+    fi
+
+    declare -A prev_rx=() prev_tx=()
+    local line iface rx tx
+    while IFS= read -r line; do
+        [[ "$line" != *:* ]] && continue
+        iface="${line%%:*}"
+        iface="${iface// /}"
+        read -r rx _ _ _ _ _ _ _ tx _ <<< "${line#*:}"
+        prev_rx["$iface"]="${rx:-0}"
+        prev_tx["$iface"]="${tx:-0}"
+    done < /proc/net/dev
+
+    while true; do
+        sleep 1
+        clear
+        echo -e "${C_CYAN}${BOLD}◈ LIVE NETWORK TRAFFIC & SOCKET GAUGE${RESET}  ${C_MUTED}(Press [q] to return)${RESET}\n"
+        printf "  %-14s %-13s %-13s %-12s %s\n" "INTERFACE" "RX RATE" "TX RATE" "TOTAL" "ACTIVITY BAR"
+        printf "  %s\n" "$(repeat_char "─" 68)"
+
+        while IFS= read -r line; do
+            [[ "$line" != *:* ]] && continue
+            iface="${line%%:*}"
+            iface="${iface// /}"
+            read -r rx _ _ _ _ _ _ _ tx _ <<< "${line#*:}"
+            rx="${rx:-0}"; tx="${tx:-0}"
+            local prx="${prev_rx[$iface]:-$rx}" ptx="${prev_tx[$iface]:-$tx}"
+            local drx=$((rx - prx)) dtx=$((tx - ptx))
+            [ "$drx" -lt 0 ] && drx=0
+            [ "$dtx" -lt 0 ] && dtx=0
+            prev_rx["$iface"]="$rx"
+            prev_tx["$iface"]="$tx"
+
+            local rx_kb=$((drx / 1024)) tx_kb=$((dtx / 1024))
+            local tot_mb=$(( (rx + tx) / 1048576 ))
+            local bars=$(( (rx_kb + tx_kb) / 64 ))
+            [ "$bars" -gt 16 ] && bars=16
+            local bar_str=""
+            [ "$bars" -gt 0 ] && bar_str=$(repeat_char "█" "$bars")
+            local color="$C_OK"
+            [ $((rx_kb + tx_kb)) -gt 2048 ] && color="$C_WARN"
+            [ $((rx_kb + tx_kb)) -gt 10240 ] && color="$C_ERR"
+
+            printf "  %-14s %s%8d KB/s%s %s%8d KB/s%s %7d MB   %s%s%s\n" \
+                "$iface" "$C_CYAN" "$rx_kb" "$RESET" "$C_GOLD" "$tx_kb" "$RESET" "$tot_mb" "$color" "$bar_str" "$RESET"
+        done < /proc/net/dev
+
+        echo -e "\n${C_GOLD}Socket State Summary:${RESET}"
+        if command -v ss >/dev/null 2>&1; then
+            ss -s 2>/dev/null | head -n 6
+            local syn_recv
+            syn_recv=$(ss -tan state syn-recv 2>/dev/null | tail -n +2 | wc -l | tr -d ' ')
+            if [ "${syn_recv:-0}" -gt 20 ]; then
+                echo -e "${C_ERR}✗ WARNING: High SYN_RECV count (${syn_recv}) — possible port scan or SYN flood!${RESET}"
+                log_security "ALERT" "High SYN_RECV count detected: $syn_recv"
+            fi
+        fi
+
+        local k=""
+        if IFS= read -rsn1 -t 0.1 k </dev/tty 2>/dev/null; then
+            [[ "$k" == "q" || "$k" == "Q" || "$k" == $'\x1b' ]] && break
+        fi
+    done
+}
+
+detect_intruders_and_agent_hackers() {
+    clear
+    echo -e "${C_ERR}${BOLD}◈ INTRUSION & AGENT-HACKER DETECTOR${RESET}\n"
+
+    echo -e "${C_GOLD}1. SSH Agent & Key Hijack Check:${RESET}"
+    check_ssh_agent_safety || true
+
+    if [ -f "$HOME/.ssh/authorized_keys" ]; then
+        local ak_count
+        ak_count=$(grep -cvE '^\s*(#|$)' "$HOME/.ssh/authorized_keys" 2>/dev/null || echo 0)
+        echo -e "  authorized_keys entries: ${C_CYAN}${ak_count}${RESET}"
+        if grep -qE 'command=|PermitOpen=' "$HOME/.ssh/authorized_keys" 2>/dev/null; then
+            echo -e "  ${C_OK}✓ Restricted key options found in authorized_keys.${RESET}"
+        elif [ "$ak_count" -gt 0 ]; then
+            echo -e "  ${C_WARN}⚠ Keys in ~/.ssh/authorized_keys have no command/port restrictions.${RESET}"
+        fi
+    fi
+
+    echo -e "\n${C_GOLD}2. Auth Log Brute-Force & Probe Scan:${RESET}"
+    local auth_dump=""
+    if [ -r /var/log/auth.log ]; then
+        auth_dump=$(tail -n 400 /var/log/auth.log 2>/dev/null || true)
+    elif [ -r /var/log/secure ]; then
+        auth_dump=$(tail -n 400 /var/log/secure 2>/dev/null || true)
+    elif command -v journalctl >/dev/null 2>&1; then
+        auth_dump=$(journalctl -u ssh -u sshd -n 300 --no-pager 2>/dev/null || true)
+    fi
+
+    if [ -n "$auth_dump" ]; then
+        local offenders
+        offenders=$(printf "%s\n" "$auth_dump" | grep -E 'Failed password|Invalid user|Connection closed by authenticating user|Bad protocol' | \
+            grep -oE '([0-9]{1,3}\.){3}[0-9]{1,3}' | sort | uniq -c | sort -nr | head -n 10 || true)
+        if [ -n "$offenders" ]; then
+            echo -e "  ${C_ERR}Suspicious IPs (failures  IP):${RESET}"
+            printf "%s\n" "$offenders" | while read -r cnt ip; do
+                if [ "${cnt:-0}" -ge 3 ]; then
+                    echo -e "    ${C_ERR}✗ [INTRUDER]${RESET} $ip ($cnt failed/probe attempts)"
+                    log_security "ALERT" "Brute-force suspect $ip ($cnt attempts)"
+                else
+                    echo -e "    ${C_WARN}⚠ [PROBE]${RESET}    $ip ($cnt attempts)"
+                fi
+            done
+        else
+            echo -e "  ${C_OK}✓ No brute-force failures found in recent auth logs.${RESET}"
+        fi
+    else
+        echo -e "  ${C_MUTED}(Auth logs not readable without root/systemd journal)${RESET}"
+    fi
+
+    if [ -f "$HOST_CONF" ] && command -v psql >/dev/null 2>&1; then
+        local PG_URL=""
+        # shellcheck source=/dev/null
+        source "$HOST_CONF" 2>/dev/null || true
+        if [ -n "${PG_URL:-}" ]; then
+            echo -e "\n${C_GOLD}3. Non-Localhost Postgres Connection Check:${RESET}"
+            local remote_pg
+            remote_pg=$(psql "$PG_URL" -tAc "SELECT pid || ' ' || usename || ' ' || client_addr FROM pg_stat_activity WHERE client_addr IS NOT NULL AND client_addr <> '127.0.0.1'::inet AND client_addr <> '::1'::inet;" 2>/dev/null || true)
+            if [ -n "$remote_pg" ]; then
+                echo -e "  ${C_ERR}✗ ALERT: Direct non-localhost Postgres sessions detected!${RESET}"
+                printf "    %s\n" "$remote_pg"
+                log_security "CRITICAL" "Direct non-localhost Postgres connection detected"
+            else
+                echo -e "  ${C_OK}✓ All Postgres sessions are local/tunneled via 127.0.0.1.${RESET}"
+            fi
+        fi
+    fi
+
+    echo -e "\n${C_CYAN}Actions:${RESET} [b] Ban/Block an IP  [l] View Security Log  [q] Back"
+    local ch ip_ban
+    read -rsn1 ch </dev/tty
+    case "$ch" in
+        b|B)
+            ip_ban=$(prompt_line "IPv4/IPv6 address to BLOCK")
+            if [[ "$ip_ban" =~ ^[0-9a-fA-F:.]+$ ]]; then
+                if [ "$DRY_RUN" -eq 1 ]; then
+                    echo -e "${C_WARN}[DRY-RUN] Would block $ip_ban via ufw/iptables/hosts.deny${RESET}"
+                elif command -v ufw >/dev/null 2>&1; then
+                    sudo ufw insert 1 deny from "$ip_ban" && log_security "BAN" "Blocked $ip_ban via ufw"
+                elif command -v iptables >/dev/null 2>&1; then
+                    sudo iptables -I INPUT -s "$ip_ban" -j DROP && log_security "BAN" "Blocked $ip_ban via iptables"
+                else
+                    echo "ALL: $ip_ban" | sudo tee -a /etc/hosts.deny >/dev/null && log_security "BAN" "Blocked $ip_ban via hosts.deny"
+                fi
+            fi
+            pause_screen
+            ;;
+        l|L)
+            echo -e "\n${C_GOLD}Recent Security Log ($SECURITY_LOG):${RESET}"
+            tail -n 20 "$SECURITY_LOG" 2>/dev/null || echo "(empty)"
+            pause_screen
+            ;;
+    esac
+}
+
+audit_and_harden_sshd() {
+    clear
+    echo -e "${C_VIOLET}${BOLD}✦ SSHD & PUBLIC-NETWORK HARDENING AUDIT${RESET}\n"
+    local cfg="/etc/ssh/sshd_config"
+    if [ -r "$cfg" ]; then
+        for directive in "PasswordAuthentication no" "PermitRootLogin no" "AllowAgentForwarding no" "X11Forwarding no" "PubkeyAuthentication yes"; do
+            local key="${directive%% *}"
+            if grep -RqsE "^\s*${directive}\b" "$cfg" /etc/ssh/sshd_config.d/*.conf 2>/dev/null; then
+                echo -e "  ${C_OK}✓${RESET} $directive"
+            else
+                echo -e "  ${C_WARN}⚠${RESET} Missing/overridden: ${C_WHITE}${key}${RESET} (recommended: ${directive})"
+            fi
+        done
+    else
+        echo -e "  ${C_MUTED}$cfg not readable on this host.${RESET}"
+    fi
+
+    local hardened_conf="# OrangeOS ssh-vault Hardened SSHD Profile
+PasswordAuthentication no
+KbdInteractiveAuthentication yes
+PubkeyAuthentication yes
+PermitRootLogin no
+AllowAgentForwarding no
+X11Forwarding no
+AllowTcpForwarding local
+MaxAuthTries 3
+LoginGraceTime 20
+ClientAliveInterval 30
+ClientAliveCountMax 2
+Ciphers chacha20-poly1305@openssh.com,aes256-gcm@openssh.com
+MACs hmac-sha2-512-etm@openssh.com
+KexAlgorithms curve25519-sha256,curve25519-sha256@libssh.org,sntrup761x25519-sha512@openssh.com"
+
+    echo -e "\n${C_CYAN}Hardened Drop-in (/etc/ssh/sshd_config.d/99-orangevault-hardened.conf):${RESET}"
+    printf "%s\n" "$hardened_conf"
+    local apply
+    apply=$(prompt_line "Install this drop-in with sudo and test via sshd -t? (y/n)" "n")
+    if [[ "$apply" =~ ^[Yy]$ ]]; then
+        if [ "$DRY_RUN" -eq 1 ]; then
+            echo -e "${C_WARN}[DRY-RUN] Would write /etc/ssh/sshd_config.d/99-orangevault-hardened.conf and run sshd -t${RESET}"
+        else
+            printf "%s\n" "$hardened_conf" | sudo tee /etc/ssh/sshd_config.d/99-orangevault-hardened.conf >/dev/null
+            if sudo sshd -t; then
+                log_security "HARDEN" "Installed /etc/ssh/sshd_config.d/99-orangevault-hardened.conf"
+                echo -e "${C_OK}✓ Validated with sshd -t. Reload sshd to apply.${RESET}"
+            else
+                echo -e "${C_ERR}✗ sshd -t failed! Removing drop-in for safety.${RESET}"
+                sudo rm -f /etc/ssh/sshd_config.d/99-orangevault-hardened.conf
+            fi
+        fi
+    fi
+    pause_screen
+}
+
+action_netguard_center() {
+    exit_tui
+    while true; do
+        clear
+        echo -e "${C_ORANGE}${BOLD}✦ NETGUARD SECURITY & TRAFFIC MONITOR${RESET}\n"
+        echo -e "${C_CYAN}[1]${RESET} Port & Connection Inspector (Listening Ports + Active Sessions)"
+        echo -e "${C_CYAN}[2]${RESET} Kick / Close Connections & Emergency Lockdown"
+        echo -e "${C_CYAN}[3]${RESET} Live Traffic & Bandwidth Gauge (RX/TX + Socket States)"
+        echo -e "${C_CYAN}[4]${RESET} Intruder & Agent-Hacker Detector + IP Ban"
+        echo -e "${C_CYAN}[5]${RESET} SSHD Public-Network Hardening Audit & Drop-in"
+        echo -e "${C_CYAN}[q]${RESET} Back"
+        local ch
+        read -rsn1 ch </dev/tty
+        case "$ch" in
+            1) inspect_ports_and_connections; pause_screen ;;
+            2) kick_or_close_connections ;;
+            3) monitor_live_traffic ;;
+            4) detect_intruders_and_agent_hackers ;;
+            5) audit_and_harden_sshd ;;
+            q|Q|$'\x1b') break ;;
+        esac
+    done
+    enter_tui
+    STATUS_MSG="${C_OK}✓ NetGuard Security Monitor ready.${RESET}"
+}
+
+# ==============================================================================
 # TUI RENDERING
 # ==============================================================================
 declare -a MENU_ITEMS=(
@@ -687,6 +1221,7 @@ declare -a MENU_ITEMS=(
     "Host Control Center (Remote Requests, Catalog & Audit)"
     "Join Host (SSH Tunnel + Download + Stream + Remote Control)"
     "Triple-Layer 512 Key Rotation & TOTP 2FA Manager"
+    "NetGuard Security Monitor (Ports, Traffic, Kick & IDS)"
 )
 
 draw_ui() {
@@ -761,6 +1296,7 @@ while true; do
                 2) action_host_control_center ;;
                 3) action_join_host ;;
                 4) action_key_2fa_manager ;;
+                5) action_netguard_center ;;
             esac
             ;;
         q|Q|ESC|QUIT) exit 0 ;;
