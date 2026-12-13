@@ -1,5 +1,4 @@
 #!/bin/bash
-# CUSTOM_SCRIPT
 # DESC: Browse, install, update, and manage standalone scripts from the OrangeOS Store.
 # ARGS:
 
@@ -17,26 +16,51 @@ CONFIG_FILE="$CONFIG_DIR/store.conf"
 
 mkdir -p "$STORE_DIR" "$CONFIG_DIR"
 touch "$VERSIONS_FILE"
+[ ! -f "$CONFIG_FILE" ] && echo "AUTO_UPDATE=true" > "$CONFIG_FILE"
 
-if [ ! -f "$CONFIG_FILE" ]; then
-    echo "AUTO_UPDATE=true" > "$CONFIG_FILE"
-fi
+AUTO_UPDATE=$(grep -E '^AUTO_UPDATE=' "$CONFIG_FILE" 2>/dev/null | tail -n 1 | cut -d'=' -f2- | tr -d '"'\''')
+[ -z "$AUTO_UPDATE" ] && AUTO_UPDATE="true"
 
-# Load config
-AUTO_UPDATE="true"
-# shellcheck source=/dev/null
-source "$CONFIG_FILE" 2>/dev/null || true
-
-# Colors (matching manage-scripts / cleanup)
+# Colors matching manage-scripts / cleanup
 RESET=$'\033[0m'
 BOLD=$'\033[1m'
-DIM=$'\033[2m'
+REV=$'\033[7m'
 C_TITLE=$'\033[38;5;183m'
 C_OK=$'\033[38;5;158m'
 C_INFO=$'\033[38;5;153m'
 C_WARN=$'\033[38;5;223m'
 C_ERR=$'\033[38;5;210m'
 C_MUTED=$'\033[38;5;245m'
+
+# TUI lifecycle & cleanup
+enter_tui() {
+    tput smcup 2>/dev/null || true
+    tput civis 2>/dev/null || true
+}
+
+exit_tui() {
+    tput cnorm 2>/dev/null || true
+    tput rmcup 2>/dev/null || true
+}
+trap exit_tui EXIT INT TERM
+
+# Read a single keypress (handles Up/Down arrow escape sequences)
+read_key() {
+    local k seq
+    IFS= read -rsn1 k </dev/tty || { echo "QUIT"; return; }
+    if [[ "$k" == $'\x1b' ]]; then
+        IFS= read -rsn2 -t 0.05 seq </dev/tty || true
+        case "$seq" in
+            "[A") echo "UP" ;;
+            "[B") echo "DOWN" ;;
+            *)    echo "ESC" ;;
+        esac
+    elif [[ "$k" == "" ]]; then
+        echo "ENTER"
+    else
+        echo "$k"
+    fi
+}
 
 http_get() {
     local url="$1"
@@ -48,8 +72,7 @@ http_get() {
 }
 
 http_download() {
-    local url="$1"
-    local dest="$2"
+    local url="$1" dest="$2"
     if command -v curl >/dev/null 2>&1; then
         curl -fsSL --connect-timeout 5 --max-time 30 -o "$dest" "$url"
     elif command -v wget >/dev/null 2>&1; then
@@ -60,25 +83,21 @@ http_download() {
 }
 
 get_installed_version() {
-    local name="$1"
-    grep -E "^${name}=" "$VERSIONS_FILE" 2>/dev/null | head -n 1 | cut -d'=' -f2- || true
+    grep -E "^${1}=" "$VERSIONS_FILE" 2>/dev/null | head -n 1 | cut -d'=' -f2- || true
 }
 
 set_installed_version() {
-    local name="$1"
-    local ver="$2"
     local tmp
     tmp=$(mktemp)
-    grep -v -E "^${name}=" "$VERSIONS_FILE" > "$tmp" 2>/dev/null || true
-    echo "${name}=${ver}" >> "$tmp"
+    grep -v -E "^${1}=" "$VERSIONS_FILE" > "$tmp" 2>/dev/null || true
+    echo "${1}=${2}" >> "$tmp"
     mv "$tmp" "$VERSIONS_FILE"
 }
 
 remove_installed_version() {
-    local name="$1"
     local tmp
     tmp=$(mktemp)
-    grep -v -E "^${name}=" "$VERSIONS_FILE" > "$tmp" 2>/dev/null || true
+    grep -v -E "^${1}=" "$VERSIONS_FILE" > "$tmp" 2>/dev/null || true
     mv "$tmp" "$VERSIONS_FILE"
 }
 
@@ -91,21 +110,17 @@ fetch_registry() {
     printf "%s" "$json"
 }
 
-# Parse registry into lines: name|description|tag_prefix|asset_name
 parse_registry() {
-    local json="$1"
-    printf "%s\n" "$json" | awk '
+    printf "%s\n" "$1" | awk '
     BEGIN { in_str=0; esc=0; key=""; val=""; got_key=0; depth=0 }
     {
         n = length($0)
         for (i = 1; i <= n; i++) {
             c = substr($0, i, 1)
             if (in_str) {
-                if (esc) {
-                    val = val c; esc = 0
-                } else if (c == "\\") {
-                    esc = 1
-                } else if (c == "\"") {
+                if (esc) { val = val c; esc = 0 }
+                else if (c == "\\") { esc = 1 }
+                else if (c == "\"") {
                     in_str = 0
                     if (got_key == 1) {
                         if (key == "name") name = val
@@ -113,45 +128,27 @@ parse_registry() {
                         else if (key == "tag_prefix") prefix = val
                         else if (key == "asset_name") asset = val
                         got_key = 0; key = ""
-                    } else {
-                        key = val; got_key = 2
-                    }
+                    } else { key = val; got_key = 2 }
                     val = ""
-                } else {
-                    val = val c
-                }
+                } else { val = val c }
             } else {
-                if (c == "\"") {
-                    in_str = 1; val = ""
-                } else if (c == ":" && got_key == 2) {
-                    got_key = 1
-                } else if (c == "{") {
-                    depth++
-                    got_key = 0
+                if (c == "\"") { in_str = 1; val = "" }
+                else if (c == ":" && got_key == 2) { got_key = 1 }
+                else if (c == "{") {
+                    depth++; got_key = 0
                     if (depth == 2) { name=""; desc=""; prefix=""; asset="" }
                 } else if (c == "}") {
-                    if (depth == 2 && name != "") {
-                        print name "|" desc "|" prefix "|" asset
-                    }
-                    depth--
-                    got_key = 0
-                } else if (c == "," || c == "]") {
-                    got_key = 0
-                }
+                    if (depth == 2 && name != "") print name "|" desc "|" prefix "|" asset
+                    depth--; got_key = 0
+                } else if (c == "," || c == "]") { got_key = 0 }
             }
         }
     }'
 }
 
-# Fetch latest release for a given tag_prefix from provided releases JSON (or fetch if omitted):
-# outputs "version|download_url"
 get_latest_release() {
-    local tag_prefix="$1"
-    local asset_name="$2"
-    local releases_json="${3:-}"
-    if [ -z "$releases_json" ]; then
-        releases_json=$(http_get "https://api.github.com/repos/${GITHUB_REPO}/releases")
-    fi
+    local tag_prefix="$1" asset_name="$2" releases_json="${3:-}"
+    [ -z "$releases_json" ] && releases_json=$(http_get "https://api.github.com/repos/${GITHUB_REPO}/releases?per_page=100")
     [ -z "$releases_json" ] && return 0
 
     printf "%s\n" "$releases_json" | awk -v prefix="$tag_prefix" -v target_asset="$asset_name" '
@@ -169,266 +166,217 @@ get_latest_release() {
         for (i = 1; i <= n; i++) {
             c = substr($0, i, 1)
             if (in_str) {
-                if (esc) {
-                    val = val c; esc = 0
-                } else if (c == "\\") {
-                    esc = 1
-                } else if (c == "\"") {
+                if (esc) { val = val c; esc = 0 }
+                else if (c == "\\") { esc = 1 }
+                else if (c == "\"") {
                     in_str = 0
                     if (got_key == 1) {
                         if (depth == 1 && key == "tag_name") tag = val
                         else if (depth == 2 && key == "name") cur_asset = val
                         else if (depth == 2 && key == "browser_download_url") cur_url = val
                         got_key = 0; key = ""
-                    } else {
-                        key = val; got_key = 2
-                    }
+                    } else { key = val; got_key = 2 }
                     val = ""
-                } else {
-                    val = val c
-                }
+                } else { val = val c }
             } else {
-                if (c == "\"") {
-                    bare = ""; in_str = 1; val = ""
-                } else if (c == ":" && got_key == 2) {
-                    got_key = 1; bare = ""
-                } else if (c == "{") {
-                    flush_bare()
-                    depth++
-                    if (depth == 1) {
-                        tag=""; draft="false"; prerelease="false"; found_url=""
-                    } else if (depth == 2) {
-                        cur_asset=""; cur_url=""
-                    }
+                if (c == "\"") { bare = ""; in_str = 1; val = "" }
+                else if (c == ":" && got_key == 2) { got_key = 1; bare = "" }
+                else if (c == "{") {
+                    flush_bare(); depth++
+                    if (depth == 1) { tag=""; draft="false"; prerelease="false"; found_url="" }
+                    else if (depth == 2) { cur_asset=""; cur_url="" }
                     got_key = 0
                 } else if (c == "}") {
                     flush_bare()
-                    if (depth == 2 && cur_asset == target_asset && cur_url != "") {
-                        found_url = cur_url
-                    } else if (depth == 1) {
+                    if (depth == 2 && cur_asset == target_asset && cur_url != "") found_url = cur_url
+                    else if (depth == 1) {
                         if (draft == "false" && prerelease == "false" && index(tag, prefix) == 1 && found_url != "") {
-                            ver = substr(tag, length(prefix) + 1)
-                            print ver "|" found_url
+                            print substr(tag, length(prefix) + 1) "|" found_url
                             exit 0
                         }
                     }
-                    depth--
-                    got_key = 0
-                } else if (c == "," || c == "]") {
-                    flush_bare()
-                    got_key = 0
-                } else if (c ~ /[A-Za-z0-9_.-]/ && got_key == 1) {
-                    bare = bare c
-                }
+                    depth--; got_key = 0
+                } else if (c == "," || c == "]") { flush_bare(); got_key = 0 }
+                else if (c ~ /[A-Za-z0-9_.-]/ && got_key == 1) { bare = bare c }
             }
         }
     }'
 }
 
 install_or_update_script() {
-    local name="$1"
-    local tag_prefix="$2"
-    local asset_name="$3"
-    local releases_json="${4:-}"
+    local name="$1" tag_prefix="$2" asset_name="$3" releases_json="${4:-}"
     local release_info latest_ver dl_url tmp_file
+
+    [[ "$name" =~ ^[A-Za-z0-9._-]+$ ]] || { STATUS_MSG="${C_ERR}Invalid script name: ${name}${RESET}"; return 1; }
 
     release_info=$(get_latest_release "$tag_prefix" "$asset_name" "$releases_json")
     if [ -z "$release_info" ]; then
-        echo -e "${C_ERR}Could not find a release for '${name}' (tag prefix: ${tag_prefix}).${RESET}"
+        STATUS_MSG="${C_ERR}No release found for '${name}' (${tag_prefix}*).${RESET}"
         return 1
     fi
 
     latest_ver="${release_info%%|*}"
     dl_url="${release_info#*|}"
-
     tmp_file=$(mktemp)
-    echo -e "${C_INFO}Downloading ${name} v${latest_ver}...${RESET}"
+
     if http_download "$dl_url" "$tmp_file" && [ -s "$tmp_file" ]; then
         chmod +x "$tmp_file"
         mv "$tmp_file" "$STORE_DIR/$name"
         set_installed_version "$name" "$latest_ver"
-        echo -e "${C_OK}Installed ${name} v${latest_ver}.${RESET}"
+        STATUS_MSG="${C_OK}Installed ${name} v${latest_ver}.${RESET}"
     else
         rm -f "$tmp_file"
-        echo -e "${C_ERR}Download failed for ${name}.${RESET}"
+        STATUS_MSG="${C_ERR}Download failed for ${name}.${RESET}"
         return 1
     fi
 }
 
-toggle_auto_update() {
-    if [ "$AUTO_UPDATE" = "true" ]; then
-        AUTO_UPDATE="false"
-    else
-        AUTO_UPDATE="true"
-    fi
-    echo "AUTO_UPDATE=${AUTO_UPDATE}" > "$CONFIG_FILE"
-    echo -e "${C_OK}Auto-Updates set to: ${BOLD}${AUTO_UPDATE}${RESET}"
-}
+# Load catalog into arrays
+declare -a NAMES=() DESCS=() PREFIXES=() ASSETS=() CUR_VERS=() LATEST_VERS=()
+RELEASES_JSON=""
+STATUS_MSG=""
 
-check_all_updates() {
-    local mode="${1:-interactive}" # interactive | auto
-    local reg_json entries releases_json
+refresh_catalog() {
+    NAMES=(); DESCS=(); PREFIXES=(); ASSETS=(); CUR_VERS=(); LATEST_VERS=()
+    local reg_json entries
     reg_json=$(fetch_registry)
-    [ -z "$reg_json" ] && return 0
+    [ -z "$reg_json" ] && { STATUS_MSG="${C_ERR}Could not reach Store registry.${RESET}"; return; }
     entries=$(parse_registry "$reg_json")
-    [ -z "$entries" ] && return 0
+    RELEASES_JSON=$(http_get "https://api.github.com/repos/${GITHUB_REPO}/releases?per_page=100")
 
-    releases_json=$(http_get "https://api.github.com/repos/${GITHUB_REPO}/releases")
-    [ -z "$releases_json" ] && return 0
-
-    local any_updated=0
     while IFS='|' read -r name desc tag_prefix asset_name; do
         [ -z "$name" ] && continue
-        local cur_ver
-        cur_ver=$(get_installed_version "$name")
-        [ -z "$cur_ver" ] && continue
-
-        local release_info latest_ver
-        release_info=$(get_latest_release "$tag_prefix" "$asset_name" "$releases_json")
-        [ -z "$release_info" ] && continue
-        latest_ver="${release_info%%|*}"
-
-        if [ "$cur_ver" != "$latest_ver" ]; then
-            if [ "$mode" = "auto" ] && [ "$AUTO_UPDATE" = "true" ]; then
-                echo -e "${C_INFO}Auto-updating ${name} (${cur_ver} -> ${latest_ver})...${RESET}"
-                install_or_update_script "$name" "$tag_prefix" "$asset_name" "$releases_json" && any_updated=1
-            else
-                printf "${C_WARN}Update available for %s (%s -> %s). Update now? [y/N]: ${RESET}" "$name" "$cur_ver" "$latest_ver"
-                read -r ans </dev/tty || ans=""
-                if [[ "$ans" =~ ^[Yy]$ ]]; then
-                    install_or_update_script "$name" "$tag_prefix" "$asset_name" "$releases_json" && any_updated=1
-                fi
-            fi
-        fi
-    done <<< "$entries"
-
-    if [ "$mode" = "interactive" ] && [ "$any_updated" -eq 0 ]; then
-        echo -e "${C_OK}All installed Store scripts are up to date.${RESET}"
-    fi
-}
-
-browse_scripts() {
-    local reg_json entries releases_json
-    echo -e "${C_INFO}Fetching Store registry...${RESET}"
-    reg_json=$(fetch_registry)
-    if [ -z "$reg_json" ]; then
-        echo -e "${C_ERR}Failed to fetch Store registry.${RESET}"
-        return
-    fi
-
-    entries=$(parse_registry "$reg_json")
-    if [ -z "$entries" ]; then
-        echo -e "${C_MUTED}No scripts are currently published in the Store.${RESET}"
-        return
-    fi
-
-    releases_json=$(http_get "https://api.github.com/repos/${GITHUB_REPO}/releases")
-
-    local -a names=() descs=() prefixes=() assets=()
-    local i=1
-    echo ""
-    while IFS='|' read -r name desc tag_prefix asset_name; do
-        [ -z "$name" ] && continue
-        names+=("$name")
-        descs+=("$desc")
-        prefixes+=("$tag_prefix")
-        assets+=("$asset_name")
-        local cur_ver release_info latest_ver status_str
+        local cur_ver release_info latest_ver
         cur_ver=$(get_installed_version "$name")
         release_info=""
-        [ -n "$releases_json" ] && release_info=$(get_latest_release "$tag_prefix" "$asset_name" "$releases_json")
+        [ -n "$RELEASES_JSON" ] && release_info=$(get_latest_release "$tag_prefix" "$asset_name" "$RELEASES_JSON")
         latest_ver="${release_info%%|*}"
 
-        if [ -n "$cur_ver" ]; then
-            if [ -n "$latest_ver" ] && [ "$cur_ver" != "$latest_ver" ]; then
-                status_str="${C_WARN}[Update: v${cur_ver} -> v${latest_ver}]${RESET}"
-            else
-                status_str="${C_OK}[Installed v${cur_ver}]${RESET}"
-            fi
-        else
-            if [ -n "$latest_ver" ]; then
-                status_str="${C_MUTED}[v${latest_ver} - Not Installed]${RESET}"
-            else
-                status_str="${C_MUTED}[Not Installed]${RESET}"
-            fi
+        NAMES+=("$name")
+        DESCS+=("$desc")
+        PREFIXES+=("$tag_prefix")
+        ASSETS+=("$asset_name")
+        CUR_VERS+=("$cur_ver")
+        LATEST_VERS+=("$latest_ver")
+
+        # Silent auto-update on launch if enabled
+        if [ "${1:-}" = "auto" ] && [ "$AUTO_UPDATE" = "true" ] && [ -n "$cur_ver" ] && [ -n "$latest_ver" ] && [ "$cur_ver" != "$latest_ver" ]; then
+            install_or_update_script "$name" "$tag_prefix" "$asset_name" "$RELEASES_JSON" && CUR_VERS[-1]="$latest_ver"
         fi
-        printf "  %d) ${BOLD}%s${RESET} %s\n     ${C_MUTED}%s${RESET}\n" "$i" "$name" "$status_str" "$desc"
-        i=$((i + 1))
     done <<< "$entries"
-
-    echo ""
-    printf "Select a script number to install/update (or Enter to go back): "
-    read -r choice || return
-    [ -z "$choice" ] && return
-    if ! [[ "$choice" =~ ^[0-9]+$ ]] || [ "$choice" -lt 1 ] || [ "$choice" -gt "${#names[@]}" ]; then
-        echo -e "${C_ERR}Invalid selection.${RESET}"
-        return
-    fi
-
-    local idx=$((choice - 1))
-    install_or_update_script "${names[$idx]}" "${prefixes[$idx]}" "${assets[$idx]}" "$releases_json" || true
 }
 
-uninstall_script() {
-    local -a installed=()
-    while IFS='=' read -r name ver; do
-        [ -n "$name" ] && installed+=("$name")
-    done < "$VERSIONS_FILE"
+draw_ui() {
+    local sel="$1"
+    local cols
+    cols=$(tput cols 2>/dev/null || echo 60)
+    local line
+    line=$(printf '%*s' "$cols" '' | tr ' ' '─')
 
-    if [ "${#installed[@]}" -eq 0 ]; then
-        echo -e "${C_MUTED}No Store scripts are currently installed.${RESET}"
-        return
-    fi
+    tput cup 0 0 2>/dev/null || clear
+    tput ed 2>/dev/null || true
 
-    echo ""
-    local i=1
-    for name in "${installed[@]}"; do
-        local ver
-        ver=$(get_installed_version "$name")
-        printf "  %d) %s (v%s)\n" "$i" "$name" "$ver"
-        i=$((i + 1))
-    done
-    echo ""
-    printf "Select a script number to uninstall (or Enter to go back): "
-    read -r choice
-    [ -z "$choice" ] && return
-    if ! [[ "$choice" =~ ^[0-9]+$ ]] || [ "$choice" -lt 1 ] || [ "$choice" -gt "${#installed[@]}" ]; then
-        echo -e "${C_ERR}Invalid selection.${RESET}"
-        return
-    fi
+    echo -e "${C_TITLE}${BOLD} ORANGEOS SCRIPT STORE${RESET}  ${C_MUTED}(${#NAMES[@]} available)${RESET}"
+    echo -e "${C_MUTED}${line}${RESET}"
 
-    local target="${installed[$((choice - 1))]}"
-    rm -f "$STORE_DIR/$target"
-    remove_installed_version "$target"
-    echo -e "${C_OK}Uninstalled ${target}.${RESET}"
-}
-
-# Trigger 3: Check for updates when opening the Store
-clear
-echo -e "${C_TITLE}${BOLD}=== OrangeOS Script Store ===${RESET}"
-check_all_updates "auto"
-
-while true; do
-    echo ""
-    if [ "$AUTO_UPDATE" = "true" ]; then
-        auto_label="${C_OK}ON${RESET}"
+    if [ "${#NAMES[@]}" -eq 0 ]; then
+        echo -e "\n  ${C_MUTED}No scripts published in store.json yet.${RESET}\n"
     else
-        auto_label="${C_WARN}OFF${RESET}"
+        local i badge
+        for ((i = 0; i < ${#NAMES[@]}; i++)); do
+            if [ -n "${CUR_VERS[$i]}" ]; then
+                if [ -n "${LATEST_VERS[$i]}" ] && [ "${CUR_VERS[$i]}" != "${LATEST_VERS[$i]}" ]; then
+                    badge="${C_WARN}[UPDATE v${CUR_VERS[$i]} -> v${LATEST_VERS[$i]}]${RESET}"
+                else
+                    badge="${C_OK}[INSTALLED v${CUR_VERS[$i]}]${RESET}"
+                fi
+            elif [ -n "${LATEST_VERS[$i]}" ]; then
+                badge="${C_MUTED}[v${LATEST_VERS[$i]}]${RESET}"
+            else
+                badge="${C_MUTED}[UNRELEASED]${RESET}"
+            fi
+
+            if [ "$i" -eq "$sel" ]; then
+                echo -e " ${C_TITLE}${BOLD}▸ ${REV} ${NAMES[$i]} ${RESET} ${badge}"
+                echo -e "     ${C_INFO}${DESCS[$i]}${RESET}"
+            else
+                echo -e "   ${BOLD}${NAMES[$i]}${RESET} ${badge}"
+                echo -e "     ${C_MUTED}${DESCS[$i]}${RESET}"
+            fi
+        done
     fi
-    echo -e "  1) Browse / Install Scripts"
-    echo -e "  2) Update All Installed Scripts"
-    echo -e "  3) Uninstall a Script"
-    echo -e "  4) Auto-Updates: [${auto_label}]"
-    echo -e "  5) Back to manage-scripts"
-    echo ""
-    printf "Choose an option [1-5]: "
-    read -r opt || exit 0
-    case "$opt" in
-        1) browse_scripts ;;
-        2) check_all_updates "interactive" ;;
-        3) uninstall_script ;;
-        4) toggle_auto_update ;;
-        5|q|Q) exit 0 ;;
-        *) echo -e "${C_ERR}Invalid option.${RESET}" ;;
+
+    echo -e "${C_MUTED}${line}${RESET}"
+    local auto_tag
+    [ "$AUTO_UPDATE" = "true" ] && auto_tag="${C_OK}ON${RESET}" || auto_tag="${C_WARN}OFF${RESET}"
+    echo -e " ${BOLD}[↑/↓]${RESET} Navigate  ${BOLD}[Enter]${RESET} Install/Update  ${BOLD}[x]${RESET} Uninstall  ${BOLD}[u]${RESET} Update All"
+    echo -e " ${BOLD}[a]${RESET} Auto-Update: ${auto_tag}  ${BOLD}[r]${RESET} Refresh  ${BOLD}[q]${RESET} Back"
+    [ -n "$STATUS_MSG" ] && echo -e "\n ${STATUS_MSG}"
+}
+
+enter_tui
+STATUS_MSG="${C_INFO}Loading Store catalog...${RESET}"
+draw_ui 0
+refresh_catalog "auto"
+[ -z "$STATUS_MSG" ] && STATUS_MSG="${C_MUTED}Ready.${RESET}"
+
+SELECTED=0
+while true; do
+    draw_ui "$SELECTED"
+    key=$(read_key)
+    case "$key" in
+        UP|k|K)
+            [ "${#NAMES[@]}" -gt 0 ] && SELECTED=$(( (SELECTED - 1 + ${#NAMES[@]}) % ${#NAMES[@]} ))
+            ;;
+        DOWN|j|J)
+            [ "${#NAMES[@]}" -gt 0 ] && SELECTED=$(( (SELECTED + 1) % ${#NAMES[@]} ))
+            ;;
+        ENTER)
+            if [ "${#NAMES[@]}" -gt 0 ]; then
+                STATUS_MSG="${C_INFO}Installing ${NAMES[$SELECTED]}...${RESET}"
+                draw_ui "$SELECTED"
+                if install_or_update_script "${NAMES[$SELECTED]}" "${PREFIXES[$SELECTED]}" "${ASSETS[$SELECTED]}" "$RELEASES_JSON"; then
+                    CUR_VERS[$SELECTED]=$(get_installed_version "${NAMES[$SELECTED]}")
+                fi
+            fi
+            ;;
+        x|X)
+            if [ "${#NAMES[@]}" -gt 0 ] && [ -n "${CUR_VERS[$SELECTED]}" ]; then
+                rm -f "$STORE_DIR/${NAMES[$SELECTED]}"
+                remove_installed_version "${NAMES[$SELECTED]}"
+                CUR_VERS[$SELECTED]=""
+                STATUS_MSG="${C_WARN}Uninstalled ${NAMES[$SELECTED]}.${RESET}"
+            else
+                STATUS_MSG="${C_MUTED}Script is not installed.${RESET}"
+            fi
+            ;;
+        u|U)
+            STATUS_MSG="${C_INFO}Checking for updates...${RESET}"
+            draw_ui "$SELECTED"
+            updated=0
+            for ((i = 0; i < ${#NAMES[@]}; i++)); do
+                if [ -n "${CUR_VERS[$i]}" ] && [ -n "${LATEST_VERS[$i]}" ] && [ "${CUR_VERS[$i]}" != "${LATEST_VERS[$i]}" ]; then
+                    if install_or_update_script "${NAMES[$i]}" "${PREFIXES[$i]}" "${ASSETS[$i]}" "$RELEASES_JSON"; then
+                        CUR_VERS[$i]="${LATEST_VERS[$i]}"
+                        updated=$((updated + 1))
+                    fi
+                fi
+            done
+            [ "$updated" -eq 0 ] && STATUS_MSG="${C_OK}All installed scripts are up to date.${RESET}" || STATUS_MSG="${C_OK}Updated ${updated} script(s).${RESET}"
+            ;;
+        a|A)
+            [ "$AUTO_UPDATE" = "true" ] && AUTO_UPDATE="false" || AUTO_UPDATE="true"
+            echo "AUTO_UPDATE=${AUTO_UPDATE}" > "$CONFIG_FILE"
+            STATUS_MSG="${C_INFO}Auto-Update set to ${AUTO_UPDATE}.${RESET}"
+            ;;
+        r|R)
+            STATUS_MSG="${C_INFO}Refreshing registry...${RESET}"
+            draw_ui "$SELECTED"
+            refresh_catalog
+            STATUS_MSG="${C_OK}Catalog refreshed.${RESET}"
+            ;;
+        q|Q|ESC|QUIT)
+            exit 0
+            ;;
     esac
 done
