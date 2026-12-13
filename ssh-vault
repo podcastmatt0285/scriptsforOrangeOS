@@ -1,9 +1,14 @@
 #!/bin/bash
 # CUSTOM_SCRIPT
 # DESC: Secure SSH + Postgres + TOTP 2FA + Triple-Layer 512 Client Dashboard.
-# ARGS: --dry-run --status --version
+# ARGS: --dry-run --status
 
 set -u
+
+if [ "${MANAGE_SCRIPTS_ACTIVE:-0}" != "1" ]; then
+    echo "Error: ssh-vault must be launched through manage-scripts." >&2
+    exit 1
+fi
 
 APP_VERSION="0.2.0"
 DRY_RUN=0
@@ -12,13 +17,18 @@ for arg in "$@"; do
     case "$arg" in
         --dry-run|-n) DRY_RUN=1 ;;
         --status|-s)  SHOW_STATUS=1 ;;
+        --run)        ;;
         --version|-v)
             echo "ssh-vault v${APP_VERSION}"
             exit 0
             ;;
         --help|-h)
-            echo "Usage: ssh-vault [--dry-run] [--status] [--version] [--help]"
+            echo "Usage: ssh-vault [--dry-run] [--status] [--run] [--version] [--help]"
             exit 0
+            ;;
+        *)
+            echo "Unknown option: $arg (use --help for usage)" >&2
+            exit 1
             ;;
     esac
 done
