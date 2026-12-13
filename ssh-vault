@@ -10,7 +10,7 @@ if [ "${MANAGE_SCRIPTS_ACTIVE:-0}" != "1" ]; then
     exit 1
 fi
 
-APP_VERSION="0.2.0"
+APP_VERSION="0.2.1"
 DRY_RUN=0
 SHOW_STATUS=0
 for arg in "$@"; do
