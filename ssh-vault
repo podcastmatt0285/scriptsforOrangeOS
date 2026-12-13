@@ -1,16 +1,23 @@
 #!/bin/bash
 # CUSTOM_SCRIPT
 # DESC: Secure SSH + Postgres + TOTP 2FA + Triple-Layer 512 Client Dashboard.
-# ARGS: --dry-run
+# ARGS: --dry-run --status --version
 
 set -u
 
+APP_VERSION="0.2.0"
 DRY_RUN=0
+SHOW_STATUS=0
 for arg in "$@"; do
     case "$arg" in
         --dry-run|-n) DRY_RUN=1 ;;
+        --status|-s)  SHOW_STATUS=1 ;;
+        --version|-v)
+            echo "ssh-vault v${APP_VERSION}"
+            exit 0
+            ;;
         --help|-h)
-            echo "Usage: ssh-vault [--dry-run] [--help]"
+            echo "Usage: ssh-vault [--dry-run] [--status] [--version] [--help]"
             exit 0
             ;;
     esac
@@ -28,6 +35,7 @@ HOST_CONF="$CONFIG_DIR/host.conf"
 PROFILE_CONF="$CONFIG_DIR/profile.conf"
 SAVED_PEERS_FILE="$CONFIG_DIR/saved_peers.db"
 KNOWN_HOSTS_FILE="$CONFIG_DIR/known_hosts"
+BLOCKED_IPS_FILE="$CONFIG_DIR/blocked_ips.conf"
 SECURITY_LOG="$DATA_DIR/security.log"
 REPORT_LOG="$DATA_DIR/incident_reports.log"
 EPOCH_FILE="$KEY_DIR/epoch"
@@ -38,8 +46,8 @@ TOTP_SECRET_FILE="$CONFIG_DIR/totp.secret"
 
 mkdir -p "$CONFIG_DIR" "$DATA_DIR" "$KEY_DIR" "$ARCHIVE_KEY_DIR" "$DOWNLOAD_DIR"
 chmod 700 "$CONFIG_DIR" "$DATA_DIR" "$KEY_DIR" "$ARCHIVE_KEY_DIR" 2>/dev/null || true
-touch "$KNOWN_HOSTS_FILE" "$SECURITY_LOG" "$REPORT_LOG" "$SAVED_PEERS_FILE"
-chmod 600 "$KNOWN_HOSTS_FILE" "$SECURITY_LOG" "$REPORT_LOG" "$SAVED_PEERS_FILE" 2>/dev/null || true
+touch "$KNOWN_HOSTS_FILE" "$BLOCKED_IPS_FILE" "$SECURITY_LOG" "$REPORT_LOG" "$SAVED_PEERS_FILE"
+chmod 600 "$KNOWN_HOSTS_FILE" "$BLOCKED_IPS_FILE" "$SECURITY_LOG" "$REPORT_LOG" "$SAVED_PEERS_FILE" 2>/dev/null || true
 
 # ==============================================================================
 # PROFILE & THEME ENGINE
@@ -247,6 +255,13 @@ pause_screen() {
 draw_box() {
     local top="$1" left="$2" width="$3" height="$4" title="$5" color="${6:-$C_BORDER}"
     local inner=$((width - 2))
+    [ "$inner" -lt 6 ] && return
+    local max_title=$((inner - 4))
+    if [ "${#title}" -gt "$max_title" ] && [ "$max_title" -gt 3 ]; then
+        title="${title:0:$((max_title - 3))}..."
+    elif [ "${#title}" -gt "$max_title" ]; then
+        title="${title:0:$max_title}"
+    fi
     local title_len=${#title}
     local dash_rem=$((inner - title_len - 4))
     [ "$dash_rem" -lt 0 ] && dash_rem=0
@@ -318,12 +333,17 @@ ensure_triple_512_keys() {
     fi
 }
 
+run_psql() {
+    command -v psql >/dev/null 2>&1 || return 1
+    PGCONNECT_TIMEOUT=2 psql "$@"
+}
+
 log_audit() {
     local pg_uri="$1" actor="$2" ev="$3" detail="$4"
     [ "$DRY_RUN" -eq 1 ] && return 0
     [ -z "$pg_uri" ] && return 0
     command -v psql >/dev/null 2>&1 || return 0
-    psql "$pg_uri" -q -c "INSERT INTO audit_log (actor, event_type, detail) VALUES ('${actor//\'/\'\'}', '${ev//\'/\'\'}', '${detail//\'/\'\'}');" 2>/dev/null || true
+    run_psql "$pg_uri" -q -c "INSERT INTO audit_log (actor, event_type, detail) VALUES ('${actor//\'/\'\'}', '${ev//\'/\'\'}', '${detail//\'/\'\'}');" 2>/dev/null || true
 }
 
 log_security() {
@@ -382,7 +402,7 @@ force_resign_ssh_key() {
     local pub
     pub=$(cat "$KEY_DIR/id_ed25519.pub")
     if [ -n "${PG_URL:-}" ] && command -v psql >/dev/null 2>&1; then
-        psql "$PG_URL" -q -c "UPDATE vault_users SET pubkey='${pub//\'/\'\'}', key_epoch=${ep} WHERE username='${APP_USERNAME//\'/\'\'}';" 2>/dev/null || true
+        run_psql "$PG_URL" -q -c "UPDATE vault_users SET pubkey='${pub//\'/\'\'}', key_epoch=${ep} WHERE username='${APP_USERNAME//\'/\'\'}';" 2>/dev/null || true
     fi
     log_security "KEYSIGN" "Forced new Ed25519 key signing: $(get_ssh_fp)"
     echo -e "${C_OK}✓ New Ed25519 Key Signed: $(get_ssh_fp)${RESET}"
@@ -403,16 +423,20 @@ encrypt_triple_512() {
 
     [ "$DRY_RUN" -eq 1 ] && return 0
 
-    local tmp1 tmp2 payload_b64 seal
+    local tmp1 tmp2 payload_b64 seal rc=0
     tmp1=$(mktemp); tmp2=$(mktemp)
     if [ "$engine" = "openssl" ]; then
-        openssl enc -aes-256-ctr -salt -pbkdf2 -iter 100000 -md sha512 -pass fd:3 -in "$infile" -out "$tmp1" 3<<<"$key_a"
-        openssl enc -aes-256-cbc -salt -pbkdf2 -iter 100000 -md sha512 -pass fd:3 -in "$tmp1" -out "$tmp2" 3<<<"$key_b"
+        openssl enc -aes-256-ctr -salt -pbkdf2 -iter 100000 -md sha512 -pass fd:3 -in "$infile" -out "$tmp1" 3<<<"$key_a" && \
+        openssl enc -aes-256-cbc -salt -pbkdf2 -iter 100000 -md sha512 -pass fd:3 -in "$tmp1" -out "$tmp2" 3<<<"$key_b" || rc=1
     else
-        gpg --batch --yes --quiet --pinentry-mode loopback --passphrase-fd 3 --symmetric --cipher-algo AES256 --s2k-digest-algo SHA512 -o "$tmp1" "$infile" 3<<<"$key_a"
-        gpg --batch --yes --quiet --pinentry-mode loopback --passphrase-fd 3 --symmetric --cipher-algo TWOFISH --s2k-digest-algo SHA512 -o "$tmp2" "$tmp1" 3<<<"$key_b"
+        gpg --batch --yes --quiet --pinentry-mode loopback --passphrase-fd 3 --symmetric --cipher-algo AES256 --s2k-digest-algo SHA512 -o "$tmp1" "$infile" 3<<<"$key_a" && \
+        gpg --batch --yes --quiet --pinentry-mode loopback --passphrase-fd 3 --symmetric --cipher-algo TWOFISH --s2k-digest-algo SHA512 -o "$tmp2" "$tmp1" 3<<<"$key_b" || rc=1
     fi
-    payload_b64=$(base64 "$tmp2" | tr -d '\n')
+    if [ "$rc" -ne 0 ] || [ ! -s "$tmp2" ]; then
+        rm -f "$tmp1" "$tmp2"
+        return 1
+    fi
+    payload_b64=$(base64 < "$tmp2" | tr -d '\n')
     seal=$(printf "%s|%s|%s" "$epoch" "$plain_sha" "$payload_b64" | sha512sum | awk '{print $1}')
     {
         echo "V512_HEADER|${epoch}|${engine}|${plain_sha}|${seal}"
@@ -429,6 +453,7 @@ decrypt_triple_512() {
     payload_b64=$(tail -n +2 "$infile" | tr -d '\n')
     IFS='|' read -r magic epoch engine expected_sha expected_seal <<< "$header"
     [ "$magic" != "V512_HEADER" ] && return 1
+    [[ "$epoch" =~ ^[0-9]+$ ]] || return 1
 
     local actual_seal
     actual_seal=$(printf "%s|%s|%s" "$epoch" "$expected_sha" "$payload_b64" | sha512sum | awk '{print $1}')
@@ -436,22 +461,28 @@ decrypt_triple_512() {
 
     local kdir="$KEY_DIR"
     [ "$epoch" != "$(get_key_epoch)" ] && kdir="$ARCHIVE_KEY_DIR/epoch_${epoch}"
-    [ ! -f "$kdir/layer_a_512.key" ] && return 1
+    [ ! -f "$kdir/layer_a_512.key" ] || [ ! -f "$kdir/layer_b_512.key" ] && return 1
 
-    local key_a key_b tmp1 tmp2
+    local key_a key_b tmp1 tmp2 rc=0
     key_a=$(cat "$kdir/layer_a_512.key")
     key_b=$(cat "$kdir/layer_b_512.key")
     tmp1=$(mktemp); tmp2=$(mktemp)
-    printf "%s" "$payload_b64" | base64 -d > "$tmp2"
-    if [ "$engine" = "openssl" ]; then
-        openssl enc -d -aes-256-cbc -pbkdf2 -iter 100000 -md sha512 -pass fd:3 -in "$tmp2" -out "$tmp1" 3<<<"$key_b"
-        openssl enc -d -aes-256-ctr -pbkdf2 -iter 100000 -md sha512 -pass fd:3 -in "$tmp1" -out "$outfile" 3<<<"$key_a"
+    if ! printf "%s" "$payload_b64" | base64 -d > "$tmp2" 2>/dev/null; then
+        rm -f "$tmp1" "$tmp2"
+        return 1
+    fi
+    if [ "$engine" = "openssl" ] && command -v openssl >/dev/null 2>&1; then
+        openssl enc -d -aes-256-cbc -pbkdf2 -iter 100000 -md sha512 -pass fd:3 -in "$tmp2" -out "$tmp1" 3<<<"$key_b" && \
+        openssl enc -d -aes-256-ctr -pbkdf2 -iter 100000 -md sha512 -pass fd:3 -in "$tmp1" -out "$outfile" 3<<<"$key_a" || rc=1
+    elif [ "$engine" = "gpg" ] && command -v gpg >/dev/null 2>&1; then
+        gpg --batch --yes --quiet --pinentry-mode loopback --passphrase-fd 3 --decrypt -o "$tmp1" "$tmp2" 3<<<"$key_b" && \
+        gpg --batch --yes --quiet --pinentry-mode loopback --passphrase-fd 3 --decrypt -o "$outfile" "$tmp1" 3<<<"$key_a" || rc=1
     else
-        gpg --batch --yes --quiet --pinentry-mode loopback --passphrase-fd 3 --decrypt -o "$tmp1" "$tmp2" 3<<<"$key_b"
-        gpg --batch --yes --quiet --pinentry-mode loopback --passphrase-fd 3 --decrypt -o "$outfile" "$tmp1" 3<<<"$key_a"
+        rc=1
     fi
     rm -f "$tmp1" "$tmp2"
-    [ "$(sha512sum "$outfile" | awk '{print $1}')" = "$expected_sha" ]
+    [ "$rc" -ne 0 ] && return 1
+    [ -f "$outfile" ] && [ "$(sha512sum "$outfile" | awk '{print $1}')" = "$expected_sha" ]
 }
 
 # ==============================================================================
@@ -519,10 +550,22 @@ CREATE TABLE IF NOT EXISTS audit_log (
     created_at TIMESTAMPTZ DEFAULT NOW()
 );"
     [ "$DRY_RUN" -eq 1 ] && return 0
-    psql "$pg_uri" -v ON_ERROR_STOP=1 -q -c "$sql"
+    run_psql "$pg_uri" -v ON_ERROR_STOP=1 -q -c "$sql"
+}
+
+check_tunnel_alive() {
+    if [ -n "$ACTIVE_TUNNEL_SOCK" ]; then
+        if [ ! -S "$ACTIVE_TUNNEL_SOCK" ] || ! ssh -S "$ACTIVE_TUNNEL_SOCK" -O check "${ACTIVE_TUNNEL_TARGET:-dummy}" >/dev/null 2>&1; then
+            rm -f "$ACTIVE_TUNNEL_SOCK" 2>/dev/null || true
+            ACTIVE_TUNNEL_SOCK=""
+            ACTIVE_TUNNEL_TARGET=""
+            ACTIVE_TUNNEL_PORT=""
+        fi
+    fi
 }
 
 get_active_pg_uri() {
+    check_tunnel_alive
     if [ -n "$ACTIVE_TUNNEL_PORT" ]; then
         echo "postgresql://${APP_USERNAME}@127.0.0.1:${ACTIVE_TUNNEL_PORT}/orangevault"
     elif [ -n "${PG_URL:-}" ]; then
@@ -552,11 +595,34 @@ check_postgres_status() {
     local uri
     uri=$(get_active_pg_uri)
     [ -z "$uri" ] && { echo "UNCONFIGURED"; return; }
-    if command -v psql >/dev/null 2>&1 && psql "$uri" -tAc "SELECT 1;" >/dev/null 2>&1; then
+    if command -v psql >/dev/null 2>&1 && run_psql "$uri" -tAc "SELECT 1;" >/dev/null 2>&1; then
         echo "ONLINE"
     else
         echo "OFFLINE"
     fi
+}
+
+compute_totp() {
+    local secret="$1"
+    [ -z "$secret" ] && return 1
+    if command -v oathtool >/dev/null 2>&1; then
+        oathtool --totp -b "$secret" 2>/dev/null && return 0
+    fi
+    if command -v python3 >/dev/null 2>&1; then
+        python3 - "$secret" <<'PY' 2>/dev/null
+import base64, hashlib, hmac, struct, sys, time
+s = sys.argv[1].strip().upper().replace(" ", "")
+pad = (-len(s)) % 8
+key = base64.b32decode(s + ("=" * pad), casefold=True)
+msg = struct.pack(">Q", int(time.time()) // 30)
+h = hmac.new(key, msg, hashlib.sha1).digest()
+o = h[-1] & 0x0F
+code = (struct.unpack(">I", h[o:o+4])[0] & 0x7FFFFFFF) % 1000000
+print(f"{code:06d}")
+PY
+        return $?
+    fi
+    return 1
 }
 
 # ==============================================================================
@@ -569,6 +635,7 @@ auth_gate() {
     tput clear 2>/dev/null || true
 
     local w=66 h=16
+    [ "$w" -gt $((TERM_COLS - 2)) ] && w=$((TERM_COLS - 2))
     local left=$(( (TERM_COLS - w) / 2 ))
     local top=$(( (TERM_LINES - h) / 2 ))
     [ "$left" -lt 1 ] && left=1
@@ -577,14 +644,18 @@ auth_gate() {
     draw_box "$top" "$left" "$w" "$h" "✦ SSH-VAULT ZERO-TRUST AUTH GATE" "$C_BORDER"
 
     tput cup $((top + 2)) $((left + 3))
-    printf "%sNode:%s %s@%s   %sEpoch:%s #%s (%s)" \
-        "$C_MUTED" "$RESET" "$C_WHITE" "$APP_USERNAME" "$APP_DEVICE" \
-        "$C_MUTED" "$RESET" "$C_ACCENT" "$(get_key_epoch)" "$(get_master_fp)"
+    local node_info="${APP_USERNAME}@${APP_DEVICE}"
+    local ep_info="#$(get_key_epoch) ($(get_master_fp))"
+    printf "%sNode:%s %s%s%s   %sEpoch:%s %s%s%s" \
+        "$C_MUTED" "$RESET" "$C_WHITE" "$node_info" "$RESET" \
+        "$C_MUTED" "$RESET" "$C_ACCENT" "$ep_info" "$RESET"
 
     if [ ! -f "$TOTP_SECRET_FILE" ]; then
         local secret=""
         if command -v base32 >/dev/null 2>&1; then
             secret=$(head -c 20 /dev/urandom | base32 2>/dev/null | tr -d '=' | head -c 16)
+        elif command -v python3 >/dev/null 2>&1; then
+            secret=$(python3 -c "import os,base64; print(base64.b32encode(os.urandom(10)).decode().rstrip('='))")
         elif command -v openssl >/dev/null 2>&1; then
             secret=$(openssl rand -hex 10 | tr 'a-f0-9' 'A-F2-7' | head -c 16)
         else
@@ -598,8 +669,10 @@ auth_gate() {
         tput cup $((top + 6)) $((left + 3))
         printf "TOTP Secret: %s%s%s (Save in Authenticator)" "$C_PRIMARY" "$secret" "$RESET"
         tput cup $((top + 8)) $((left + 3))
-        printf "SSH Key FP:  %s%s%s" "$C_ALT" "$(get_ssh_fp)" "$RESET"
-        tput cup $((top + 11)) $((left + 3))
+        printf "SSH Key FP:  %s%s%s" "$C_ALT" "$(fit_text "$(get_ssh_fp)" $((w - 18)))" "$RESET"
+        tput cup $((top + 10)) $((left + 3))
+        printf "%sURI: otpauth://totp/SSH-Vault:%s?secret=%s%s" "$C_MUTED" "$APP_USERNAME" "$secret" "$RESET"
+        tput cup $((top + 12)) $((left + 3))
         printf "%sPress Enter to verify identity & unlock dashboard...%s" "$C_OK" "$RESET"
         IFS= read -r </dev/tty
         log_security "AUTH" "Initial vault provisioning completed for ${APP_USERNAME}@${APP_DEVICE}"
@@ -618,9 +691,7 @@ auth_gate() {
 
     local secret expected_code=""
     secret=$(cat "$TOTP_SECRET_FILE" 2>/dev/null || echo "")
-    if command -v oathtool >/dev/null 2>&1 && [ -n "$secret" ]; then
-        expected_code=$(oathtool --totp -b "$secret" 2>/dev/null || echo "")
-    fi
+    expected_code=$(compute_totp "$secret" 2>/dev/null || echo "")
 
     local attempts=0
     while [ "$attempts" -lt 3 ]; do
@@ -629,9 +700,9 @@ auth_gate() {
             "$C_MUTED" "$RESET" "$C_WARN" "$RESET" "$C_MUTED" "$RESET" "$C_ALT" "$RESET"
         tput cup $((top + 7)) $((left + 3))
         if [ -n "$expected_code" ]; then
-            printf "Enter 6-digit TOTP code (or 'bypass' if offline):          "
+            printf "Enter 6-digit TOTP code:                                    "
         else
-            printf "Enter Vault Passphrase / TOTP Token (Enter = local key):    "
+            printf "TOTP engine unavailable (Enter = local 512-key unlock):     "
         fi
         tput cup $((top + 9)) $((left + 3))
         printf "%s▸ %s" "$C_PRIMARY" "$RESET"
@@ -640,7 +711,8 @@ auth_gate() {
         IFS= read -r code </dev/tty
         tput civis 2>/dev/null || true
 
-        if [ -z "$expected_code" ] || [ "$code" = "$expected_code" ] || [ "$code" = "bypass" ]; then
+        expected_code=$(compute_totp "$secret" 2>/dev/null || echo "")
+        if [ -z "$expected_code" ] || [ "$code" = "$expected_code" ]; then
             log_security "AUTH" "Successful 2FA unlock by ${APP_USERNAME}@${APP_DEVICE}"
             return 0
         fi
@@ -737,7 +809,8 @@ dashboard_data_transfer() {
         tput cup $((TERM_LINES - 2)) 1
         printf "%s ↑/↓ %s Select  %s Enter %s Execute  %s b %s Back to Main Dashboard" "$BG_KEY" "$RESET" "$BG_KEY" "$RESET" "$BG_KEY" "$RESET"
         tput cup $((TERM_LINES - 1)) 1
-        printf "%s" "$STATUS_MSG"
+        printf "%s" "$(fit_text "$STATUS_MSG" $((TERM_COLS - 2)))"
+        STATUS_MSG=""
 
         local key
         key=$(read_key)
@@ -750,12 +823,28 @@ dashboard_data_transfer() {
                 case "$sel" in
                     0)
                         echo -e "${C_PRIMARY}${BOLD}◈ OPEN ENCRYPTED SSH + POSTGRES TUNNEL${RESET}"
-                        local target rport lport
-                        target=$(prompt_line "SSH Target (user@host)")
+                        if [ -s "$SAVED_PEERS_FILE" ]; then
+                            echo -e "\n${C_ACCENT}Saved Peers (enter # or new user@host):${RESET}"
+                            nl -w2 -s'. ' "$SAVED_PEERS_FILE" | head -n 8
+                        fi
+                        local target ssh_port="22" rport lport
+                        target=$(prompt_line "SSH Target (user@host or #)")
+                        if [[ "$target" =~ ^[0-9]+$ ]] && [ -s "$SAVED_PEERS_FILE" ]; then
+                            local peer_line
+                            peer_line=$(sed -n "${target}p" "$SAVED_PEERS_FILE")
+                            target="${peer_line%%|*}"
+                        fi
                         if [ -n "$target" ]; then
+                            if [[ "$target" == *:* ]]; then
+                                ssh_port="${target##*:}"
+                                target="${target%:*}"
+                            else
+                                ssh_port=$(prompt_line "SSH Port" "22")
+                            fi
                             rport=$(prompt_line "Remote Postgres Port" "5432")
                             lport=$(prompt_line "Local Tunnel Port" "15432")
                             build_hardened_ssh_opts
+                            [ "$ssh_port" != "22" ] && SSH_HARDENED_OPTS+=(-p "$ssh_port")
                             local sock="$DATA_DIR/tunnel_${lport}.sock"
                             if [ "$DRY_RUN" -eq 1 ]; then
                                 echo -e "${C_WARN}[DRY-RUN] ssh -M -S $sock -fNT ${SSH_HARDENED_OPTS[*]} -L ${lport}:127.0.0.1:${rport} ${target}${RESET}"
@@ -765,7 +854,9 @@ dashboard_data_transfer() {
                                     ACTIVE_TUNNEL_SOCK="$sock"
                                     ACTIVE_TUNNEL_TARGET="$target"
                                     ACTIVE_TUNNEL_PORT="$lport"
-                                    echo "${target}|${lport}|$(date +%Y-%m-%d)" >> "$SAVED_PEERS_FILE"
+                                    if ! grep -qF "${target}|${lport}|" "$SAVED_PEERS_FILE" 2>/dev/null; then
+                                        echo "${target}|${lport}|$(date +%Y-%m-%d)" >> "$SAVED_PEERS_FILE"
+                                    fi
                                     log_security "TUNNEL" "Connected encrypted tunnel to ${target} on 127.0.0.1:${lport}"
                                     echo -e "${C_OK}✓ Tunnel active on 127.0.0.1:${lport}${RESET}"
                                 else
@@ -793,17 +884,39 @@ dashboard_data_transfer() {
                             ftype=$(prompt_line "Item type (file/folder/media)" "file")
                             seal_q=$(prompt_line "Encrypt with Triple-Layer 512 (.v512)? (y/n)" "y")
                             local final_p="$fpath" enc="FALSE"
-                            if [[ "$seal_q" =~ ^[Yy]$ ]] && [ -f "$fpath" ]; then
-                                encrypt_triple_512 "$fpath" "${fpath}.v512" && final_p="${fpath}.v512" && enc="TRUE"
+                            if [[ "$seal_q" =~ ^[Yy]$ ]]; then
+                                if [ -d "$fpath" ]; then
+                                    local tar_tmp="${fpath%/}.tar.gz"
+                                    if tar -czf "$tar_tmp" -C "$(dirname "$fpath")" "$(basename "$fpath")" 2>/dev/null; then
+                                        if encrypt_triple_512 "$tar_tmp" "${tar_tmp}.v512"; then
+                                            final_p="${tar_tmp}.v512"
+                                            enc="TRUE"
+                                        fi
+                                        rm -f "$tar_tmp"
+                                    fi
+                                elif [ -f "$fpath" ]; then
+                                    encrypt_triple_512 "$fpath" "${fpath}.v512" && final_p="${fpath}.v512" && enc="TRUE"
+                                fi
                             fi
                             local bname sz ep
                             bname=$(basename "$final_p")
                             ep=$(get_key_epoch)
-                            sz=$(wc -c < "$final_p" 2>/dev/null || echo 0)
-                            if [ "$DRY_RUN" -eq 0 ] && command -v psql >/dev/null 2>&1; then
-                                psql "$uri" -c "INSERT INTO hosted_items (owner, item_name, item_path, item_type, encrypted_512, key_epoch, size_bytes) VALUES ('${APP_USERNAME//\'/\'\'}', '${bname//\'/\'\'}', '${final_p//\'/\'\'}', '${ftype//\'/\'\'}', ${enc}, ${ep}, ${sz});"
-                                log_audit "$uri" "$APP_USERNAME" "HOST_PUBLISH" "$bname (enc=$enc, ep=$ep)"
-                                echo -e "${C_OK}✓ Hosted '$bname' in Postgres catalog.${RESET}"
+                            if [ -d "$final_p" ]; then
+                                sz=$(du -sb "$final_p" 2>/dev/null | awk '{print $1}' || echo 0)
+                            else
+                                sz=$(wc -c < "$final_p" 2>/dev/null | tr -d ' ' || echo 0)
+                            fi
+                            if [ "$DRY_RUN" -eq 1 ]; then
+                                echo -e "${C_WARN}[DRY-RUN] Would host '$bname' (enc=$enc, ep=$ep, size=${sz}B)${RESET}"
+                            elif command -v psql >/dev/null 2>&1; then
+                                if run_psql "$uri" -c "INSERT INTO hosted_items (owner, item_name, item_path, item_type, encrypted_512, key_epoch, size_bytes) VALUES ('${APP_USERNAME//\'/\'\'}', '${bname//\'/\'\'}', '${final_p//\'/\'\'}', '${ftype//\'/\'\'}', ${enc}, ${ep}, ${sz:-0});"; then
+                                    log_audit "$uri" "$APP_USERNAME" "HOST_PUBLISH" "$bname (enc=$enc, ep=$ep)"
+                                    echo -e "${C_OK}✓ Hosted '$bname' in Postgres catalog.${RESET}"
+                                else
+                                    echo -e "${C_ERR}✗ Failed to insert '$bname' into Postgres catalog.${RESET}"
+                                fi
+                            else
+                                echo -e "${C_WARN}psql not installed; cannot register in Postgres catalog.${RESET}"
                             fi
                         else
                             echo -e "${C_ERR}✗ Path does not exist.${RESET}"
@@ -817,23 +930,40 @@ dashboard_data_transfer() {
                         if [ -z "$uri" ] || ! command -v psql >/dev/null 2>&1; then
                             echo -e "${C_WARN}Connect a tunnel or configure local Postgres first.${RESET}"
                         else
-                            psql "$uri" -c "SELECT id, owner, item_name, item_type, encrypted_512, key_epoch, size_bytes FROM hosted_items ORDER BY id DESC;" || true
+                            run_psql "$uri" -c "SELECT id, owner, item_name, item_type, encrypted_512, key_epoch, size_bytes FROM hosted_items ORDER BY id DESC;" || true
                             local did
                             did=$(prompt_line "Enter Item ID to download (blank to cancel)")
-                            if [[ "$did" =~ ^[0-9]+$ ]] && [ -n "$ACTIVE_TUNNEL_TARGET" ]; then
-                                local rpath
-                                rpath=$(psql "$uri" -tAc "SELECT item_path FROM hosted_items WHERE id=${did};" 2>/dev/null || true)
-                                if [ -n "$rpath" ]; then
-                                    build_hardened_ssh_opts
-                                    local safe_name dest
-                                    safe_name=$(basename -- "$rpath" | tr -cd 'A-Za-z0-9._-')
-                                    dest="$DOWNLOAD_DIR/$safe_name"
-                                    if scp -r "${SSH_HARDENED_OPTS[@]}" "${ACTIVE_TUNNEL_TARGET}:${rpath}" "$dest"; then
-                                        log_audit "$uri" "$APP_USERNAME" "DOWNLOAD" "$rpath"
-                                        echo -e "${C_OK}✓ Saved to $dest${RESET}"
-                                        if [[ "$dest" == *.v512 ]]; then
-                                            decrypt_triple_512 "$dest" "${dest%.v512}" && echo -e "${C_OK}✓ Auto-decrypted -> ${dest%.v512}${RESET}"
+                            if [[ "$did" =~ ^[0-9]+$ ]]; then
+                                if [ -z "$ACTIVE_TUNNEL_TARGET" ]; then
+                                    echo -e "${C_WARN}Active SSH tunnel required for SCP download (connect tunnel first).${RESET}"
+                                else
+                                    local rpath
+                                    rpath=$(run_psql "$uri" -tAc "SELECT item_path FROM hosted_items WHERE id=${did};" 2>/dev/null || true)
+                                    if [ -n "$rpath" ]; then
+                                        build_hardened_ssh_opts
+                                        local safe_name dest
+                                        safe_name=$(basename -- "$rpath" | tr -cd 'A-Za-z0-9._-')
+                                        [ -z "$safe_name" ] && safe_name="vault_item_${did}"
+                                        dest="$DOWNLOAD_DIR/$safe_name"
+                                        if scp -r "${SSH_HARDENED_OPTS[@]}" "${ACTIVE_TUNNEL_TARGET}:'${rpath//\'/\'\\\'\'}'" "$dest"; then
+                                            log_audit "$uri" "$APP_USERNAME" "DOWNLOAD" "$rpath"
+                                            echo -e "${C_OK}✓ Saved to $dest${RESET}"
+                                            if [[ "$dest" == *.v512 ]]; then
+                                                local dec_out="${dest%.v512}"
+                                                if decrypt_triple_512 "$dest" "$dec_out"; then
+                                                    echo -e "${C_OK}✓ Auto-decrypted -> $dec_out${RESET}"
+                                                    if [[ "$dec_out" == *.tar.gz ]]; then
+                                                        tar -xzf "$dec_out" -C "$DOWNLOAD_DIR" 2>/dev/null && echo -e "${C_OK}✓ Extracted archive to $DOWNLOAD_DIR${RESET}"
+                                                    fi
+                                                else
+                                                    echo -e "${C_ERR}✗ Decryption failed (check key epoch or seal).${RESET}"
+                                                fi
+                                            fi
+                                        else
+                                            echo -e "${C_ERR}✗ SCP download failed.${RESET}"
                                         fi
+                                    else
+                                        echo -e "${C_WARN}Item ID #$did not found.${RESET}"
                                     fi
                                 fi
                             fi
@@ -845,20 +975,30 @@ dashboard_data_transfer() {
                         uri=$(get_active_pg_uri)
                         echo -e "${C_PRIMARY}${BOLD}◈ STREAM MEDIA OVER ENCRYPTED SSH PIPE${RESET}\n"
                         if [ -n "$uri" ] && [ -n "$ACTIVE_TUNNEL_TARGET" ] && command -v psql >/dev/null 2>&1; then
-                            psql "$uri" -c "SELECT id, item_name, size_bytes FROM hosted_items WHERE item_type='media' ORDER BY id DESC;" || true
+                            run_psql "$uri" -c "SELECT id, item_name, encrypted_512, size_bytes FROM hosted_items WHERE item_type='media' ORDER BY id DESC;" || true
                             local mid
                             mid=$(prompt_line "Media ID to stream")
                             if [[ "$mid" =~ ^[0-9]+$ ]]; then
-                                local rpath
-                                rpath=$(psql "$uri" -tAc "SELECT item_path FROM hosted_items WHERE id=${mid};" 2>/dev/null || true)
-                                build_hardened_ssh_opts
-                                for p in mpv ffplay vlc; do
-                                    if command -v "$p" >/dev/null 2>&1 && [ -n "$rpath" ]; then
-                                        log_audit "$uri" "$APP_USERNAME" "STREAM" "$rpath"
-                                        ssh "${SSH_HARDENED_OPTS[@]}" "$ACTIVE_TUNNEL_TARGET" "cat '${rpath//\'/\'\\\'\'}'" | "$p" -
-                                        break
-                                    fi
-                                done
+                                local rpath enc_flag
+                                rpath=$(run_psql "$uri" -tAc "SELECT item_path FROM hosted_items WHERE id=${mid};" 2>/dev/null || true)
+                                enc_flag=$(run_psql "$uri" -tAc "SELECT encrypted_512 FROM hosted_items WHERE id=${mid};" 2>/dev/null || echo "f")
+                                if [ -z "$rpath" ]; then
+                                    echo -e "${C_WARN}Media ID #$mid not found.${RESET}"
+                                elif [ "$enc_flag" = "t" ] || [[ "$rpath" == *.v512 ]]; then
+                                    echo -e "${C_WARN}Media is .v512 encrypted; use Catalog Download to decrypt before playback.${RESET}"
+                                else
+                                    build_hardened_ssh_opts
+                                    local played=0
+                                    for p in mpv ffplay vlc; do
+                                        if command -v "$p" >/dev/null 2>&1; then
+                                            log_audit "$uri" "$APP_USERNAME" "STREAM" "$rpath"
+                                            ssh "${SSH_HARDENED_OPTS[@]}" "$ACTIVE_TUNNEL_TARGET" "cat '${rpath//\'/\'\\\'\'}'" | "$p" -
+                                            played=1
+                                            break
+                                        fi
+                                    done
+                                    [ "$played" -eq 0 ] && echo -e "${C_ERR}✗ No supported media player found (mpv, ffplay, or vlc).${RESET}"
+                                fi
                             fi
                         else
                             echo -e "${C_WARN}Requires an active SSH tunnel to host.${RESET}"
@@ -945,7 +1085,8 @@ dashboard_remote_control() {
         tput cup $((TERM_LINES - 2)) 1
         printf "%s ↑/↓ %s Select  %s Enter %s Launch  %s b %s Back to Main Dashboard" "$BG_KEY" "$RESET" "$BG_KEY" "$RESET" "$BG_KEY" "$RESET"
         tput cup $((TERM_LINES - 1)) 1
-        printf "%s" "$STATUS_MSG"
+        printf "%s" "$(fit_text "$STATUS_MSG" $((TERM_COLS - 2)))"
+        STATUS_MSG=""
 
         local key
         key=$(read_key)
@@ -992,7 +1133,7 @@ dashboard_remote_control() {
                             local mode cmd
                             mode=$(prompt_line "Session mode (shell / tmux / command)" "shell")
                             cmd=$(prompt_line "Optional command payload" "")
-                            psql "$uri" -c "INSERT INTO remote_requests (requester, session_mode, command_payload, status) VALUES ('${APP_USERNAME//\'/\'\'}', '${mode//\'/\'\'}', '${cmd//\'/\'\'}', 'pending');"
+                            run_psql "$uri" -c "INSERT INTO remote_requests (requester, session_mode, command_payload, status) VALUES ('${APP_USERNAME//\'/\'\'}', '${mode//\'/\'\'}', '${cmd//\'/\'\'}', 'pending');"
                             log_audit "$uri" "$APP_USERNAME" "REMOTE_REQ" "Mode=$mode"
                             echo -e "${C_OK}✓ Remote control request queued for host approval.${RESET}"
                         else
@@ -1005,18 +1146,18 @@ dashboard_remote_control() {
                         uri=$(get_active_pg_uri)
                         if [ -n "$uri" ] && command -v psql >/dev/null 2>&1; then
                             echo -e "${C_ACCENT}${BOLD}Incoming Remote Control Requests:${RESET}\n"
-                            psql "$uri" -c "SELECT id, requester, session_mode, command_payload, status, requested_at FROM remote_requests ORDER BY id DESC LIMIT 12;" || true
+                            run_psql "$uri" -c "SELECT id, requester, session_mode, command_payload, status, requested_at FROM remote_requests ORDER BY id DESC LIMIT 12;" || true
                             echo -e "\n[a] Approve ID   [d] Deny ID   [q] Back"
                             local ch rid
                             read -rsn1 ch </dev/tty
                             case "$ch" in
                                 a|A)
                                     rid=$(prompt_line "Request ID to APPROVE")
-                                    [[ "$rid" =~ ^[0-9]+$ ]] && psql "$uri" -c "UPDATE remote_requests SET status='approved' WHERE id=${rid};" && log_audit "$uri" "$APP_USERNAME" "REMOTE_APPROVE" "#$rid"
+                                    [[ "$rid" =~ ^[0-9]+$ ]] && run_psql "$uri" -c "UPDATE remote_requests SET status='approved' WHERE id=${rid};" && log_audit "$uri" "$APP_USERNAME" "REMOTE_APPROVE" "#$rid"
                                     ;;
                                 d|D)
                                     rid=$(prompt_line "Request ID to DENY")
-                                    [[ "$rid" =~ ^[0-9]+$ ]] && psql "$uri" -c "UPDATE remote_requests SET status='denied' WHERE id=${rid};" && log_audit "$uri" "$APP_USERNAME" "REMOTE_DENY" "#$rid"
+                                    [[ "$rid" =~ ^[0-9]+$ ]] && run_psql "$uri" -c "UPDATE remote_requests SET status='denied' WHERE id=${rid};" && log_audit "$uri" "$APP_USERNAME" "REMOTE_DENY" "#$rid"
                                     ;;
                             esac
                         else
@@ -1091,6 +1232,8 @@ dashboard_security() {
         local mid_h=$((TERM_LINES - 7))
         draw_box 4 0 "$TERM_COLS" "$mid_h" "SECURITY & CRYPTO CONTROLS" "$C_BORDER"
 
+        local step=2
+        [ $((mid_h - 2)) -lt $((${#items[@]} * 2)) ] && step=1
         local i row=5
         for ((i = 0; i < ${#items[@]}; i++)); do
             [ "$row" -ge $((4 + mid_h - 1)) ] && break
@@ -1100,13 +1243,14 @@ dashboard_security() {
             else
                 printf " %s%s%s %s%s%s" "$C_PRIMARY" "$GLYPH_BULLET" "$RESET" "$C_TEXT" "$(fit_text "${items[$i]}" $((TERM_COLS - 9)))" "$RESET"
             fi
-            ((row += 2))
+            ((row += step))
         done
 
         tput cup $((TERM_LINES - 2)) 1
         printf "%s ↑/↓ %s Select  %s Enter %s Inspect/Execute  %s b %s Back to Main Dashboard" "$BG_KEY" "$RESET" "$BG_KEY" "$RESET" "$BG_KEY" "$RESET"
         tput cup $((TERM_LINES - 1)) 1
-        printf "%s" "$STATUS_MSG"
+        printf "%s" "$(fit_text "$STATUS_MSG" $((TERM_COLS - 2)))"
+        STATUS_MSG=""
 
         local key
         key=$(read_key)
@@ -1153,7 +1297,12 @@ dashboard_security() {
                         elif [[ "$c" =~ ^[Rr]$ ]]; then
                             local ln
                             ln=$(prompt_line "Line number to remove")
-                            [[ "$ln" =~ ^[0-9]+$ ]] && sed -i "${ln}d" "$SAVED_PEERS_FILE" 2>/dev/null || true
+                            if [[ "$ln" =~ ^[0-9]+$ ]] && [ "$ln" -ge 1 ]; then
+                                sed -i "${ln}d" "$SAVED_PEERS_FILE" 2>/dev/null || true
+                                echo -e "${C_OK}✓ Removed peer #$ln.${RESET}"
+                            else
+                                echo -e "${C_ERR}✗ Invalid line number.${RESET}"
+                            fi
                         fi
                         pause_screen
                         ;;
@@ -1167,7 +1316,9 @@ dashboard_security() {
                                 prx["$iface"]="${rx:-0}"; ptx["$iface"]="${tx:-0}"
                             done < /proc/net/dev
                             while true; do
-                                sleep 1; clear
+                                local k=""
+                                IFS= read -rsn1 -t 1 k </dev/tty 2>/dev/null && [[ "$k" =~ ^[Qq]$ ]] && break
+                                clear
                                 echo -e "${C_ALT}${BOLD}◈ LIVE NETWORK TRAFFIC MONITOR${RESET} ${C_MUTED}(Press [q] to exit)${RESET}\n"
                                 printf "  %-14s %-14s %-14s %s\n" "INTERFACE" "RX KB/s" "TX KB/s" "TOTAL MB"
                                 while IFS= read -r line; do
@@ -1181,8 +1332,6 @@ dashboard_security() {
                                     printf "  %-14s %s%10d KB/s%s %s%10d KB/s%s %8d MB\n" \
                                         "$iface" "$C_ALT" "$drx" "$RESET" "$C_ACCENT" "$dtx" "$RESET" $(( (rx + tx) / 1048576 ))
                                 done < /proc/net/dev
-                                local k=""
-                                IFS= read -rsn1 -t 0.1 k </dev/tty 2>/dev/null && [[ "$k" =~ ^[Qq]$ ]] && break
                             done
                         else
                             echo -e "${C_WARN}/proc/net/dev unavailable.${RESET}"
@@ -1196,7 +1345,7 @@ dashboard_security() {
                         echo -e "URI: ${C_WHITE}${uri:-Not configured}${RESET}"
                         echo -e "Status: ${C_ACCENT}$(check_postgres_status)${RESET}\n"
                         if [ -n "$uri" ] && command -v psql >/dev/null 2>&1; then
-                            psql "$uri" -c "SELECT pid, usename, client_addr, state, left(query, 45) AS query FROM pg_stat_activity WHERE datname = current_database();" || true
+                            run_psql "$uri" -c "SELECT pid, usename, client_addr, state, left(query, 45) AS query FROM pg_stat_activity WHERE datname = current_database();" || true
                         fi
                         pause_screen
                         ;;
@@ -1237,13 +1386,17 @@ dashboard_security() {
                                 if [[ "$bip" =~ ^[0-9a-fA-F:.]+$ ]]; then
                                     if [ "$DRY_RUN" -eq 1 ]; then
                                         echo -e "${C_WARN}[DRY-RUN] Would ban $bip${RESET}"
-                                    elif command -v ufw >/dev/null 2>&1; then
+                                    elif command -v ufw >/dev/null 2>&1 && command -v sudo >/dev/null 2>&1; then
                                         sudo ufw insert 1 deny from "$bip" && log_security "BAN" "Banned $bip via ufw"
-                                    elif command -v iptables >/dev/null 2>&1; then
+                                    elif command -v iptables >/dev/null 2>&1 && command -v sudo >/dev/null 2>&1; then
                                         sudo iptables -I INPUT -s "$bip" -j DROP && log_security "BAN" "Banned $bip via iptables"
                                     else
-                                        echo "ALL: $bip" | sudo tee -a /etc/hosts.deny >/dev/null && log_security "BAN" "Banned $bip via hosts.deny"
+                                        grep -qFx "$bip" "$BLOCKED_IPS_FILE" 2>/dev/null || echo "$bip" >> "$BLOCKED_IPS_FILE"
+                                        log_security "BAN" "Added $bip to local blocklist ($BLOCKED_IPS_FILE)"
+                                        echo -e "${C_OK}✓ Recorded $bip in local blocklist ($BLOCKED_IPS_FILE).${RESET}"
                                     fi
+                                else
+                                    echo -e "${C_ERR}✗ Invalid IP address format.${RESET}"
                                 fi
                                 ;;
                             r|R)
@@ -1304,6 +1457,8 @@ dashboard_settings() {
         local mid_h=$((TERM_LINES - 8))
         draw_box 5 0 "$TERM_COLS" "$mid_h" "CUSTOMIZATION & PREFERENCES" "$C_BORDER"
 
+        local step=2
+        [ $((mid_h - 2)) -lt $((${#items[@]} * 2)) ] && step=1
         local i row=6
         for ((i = 0; i < ${#items[@]}; i++)); do
             [ "$row" -ge $((5 + mid_h - 1)) ] && break
@@ -1313,13 +1468,14 @@ dashboard_settings() {
             else
                 printf " %s%s%s %s%s%s" "$C_PRIMARY" "$GLYPH_BULLET" "$RESET" "$C_TEXT" "$(fit_text "${items[$i]}" $((TERM_COLS - 9)))" "$RESET"
             fi
-            ((row += 2))
+            ((row += step))
         done
 
         tput cup $((TERM_LINES - 2)) 1
         printf "%s ↑/↓ %s Select  %s Enter %s Modify  %s b %s Save & Back to Main Dashboard" "$BG_KEY" "$RESET" "$BG_KEY" "$RESET" "$BG_KEY" "$RESET"
         tput cup $((TERM_LINES - 1)) 1
-        printf "%s" "$STATUS_MSG"
+        printf "%s" "$(fit_text "$STATUS_MSG" $((TERM_COLS - 2)))"
+        STATUS_MSG=""
 
         local key
         key=$(read_key)
@@ -1426,6 +1582,7 @@ draw_main_dashboard() {
     local gap=2
     local col_w=$(( (TERM_COLS - gap) / 2 ))
     local right_x=$((col_w + gap))
+    local card_inner=$((col_w - 4))
 
     # Row 1: Two Main Operations (Data Transfer & Remote Control)
     local main_h=9
@@ -1435,30 +1592,30 @@ draw_main_dashboard() {
     draw_box 4 0 "$col_w" "$main_h" "[1] DATA TRANSFER & HOSTING" "$c0"
     tput cup 6 2
     if [ "$sel" -eq 0 ]; then
-        printf "%s%s %s OPEN DATA & HOSTING DESK %s" "$BG_SEL" "$C_WHITE" "$GLYPH_ARROW" "$RESET"
+        printf "%s%s %s %s" "$BG_SEL" "$C_WHITE" "$GLYPH_ARROW" "$(fit_text "OPEN DATA & HOSTING DESK" $((card_inner - 2)))" "$RESET"
     else
-        printf "%s%s Host / Download / Stream Files%s" "$C_PRIMARY" "$GLYPH_BULLET" "$RESET"
+        printf "%s%s %s%s" "$C_PRIMARY" "$GLYPH_BULLET" "$(fit_text "Host / Download / Stream Files" $((card_inner - 2)))" "$RESET"
     fi
     tput cup 8 2
-    printf "%s• Triple-Layer .v512 Encryption%s" "$C_TEXT" "$RESET"
+    printf "%s%s%s" "$C_TEXT" "$(fit_text "• Triple-Layer .v512 Encryption" "$card_inner")" "$RESET"
     tput cup 9 2
-    printf "%s• Postgres Catalog over SSH Tunnel%s" "$C_TEXT" "$RESET"
+    printf "%s%s%s" "$C_TEXT" "$(fit_text "• Postgres Catalog over SSH Tunnel" "$card_inner")" "$RESET"
     tput cup 10 2
-    printf "%s• Live Intruder & Uninvited Port Watch%s" "$C_ALT" "$RESET"
+    printf "%s%s%s" "$C_ALT" "$(fit_text "• Live Intruder & Port Watch" "$card_inner")" "$RESET"
 
     draw_box 4 "$right_x" "$col_w" "$main_h" "[2] REMOTE CONTROL" "$c1"
     tput cup 6 $((right_x + 2))
     if [ "$sel" -eq 1 ]; then
-        printf "%s%s %s OPEN REMOTE TERMINAL DESK %s" "$BG_SEL" "$C_WHITE" "$GLYPH_ARROW" "$RESET"
+        printf "%s%s %s %s" "$BG_SEL" "$C_WHITE" "$GLYPH_ARROW" "$(fit_text "OPEN REMOTE TERMINAL DESK" $((card_inner - 2)))" "$RESET"
     else
-        printf "%s%s Encrypted Remote Shell & tmux%s" "$C_PRIMARY" "$GLYPH_BULLET" "$RESET"
+        printf "%s%s %s%s" "$C_PRIMARY" "$GLYPH_BULLET" "$(fit_text "Encrypted Remote Shell & tmux" $((card_inner - 2)))" "$RESET"
     fi
     tput cup 8 $((right_x + 2))
-    printf "%s• Hardened Ed25519 + ChaCha20 SSH%s" "$C_TEXT" "$RESET"
+    printf "%s%s%s" "$C_TEXT" "$(fit_text "• Hardened Ed25519 + ChaCha20 SSH" "$card_inner")" "$RESET"
     tput cup 9 $((right_x + 2))
-    printf "%s• Host Approval Gate & Request Queue%s" "$C_TEXT" "$RESET"
+    printf "%s%s%s" "$C_TEXT" "$(fit_text "• Host Approval Gate & Queue" "$card_inner")" "$RESET"
     tput cup 10 $((right_x + 2))
-    printf "%s• Zero Agent-Forwarding & Audit Log%s" "$C_ALT" "$RESET"
+    printf "%s%s%s" "$C_ALT" "$(fit_text "• Zero Agent-Forwarding & Audit" "$card_inner")" "$RESET"
 
     # Row 2: Two System Desks (Security & Settings)
     local sys_top=$((4 + main_h + 1))
@@ -1470,41 +1627,54 @@ draw_main_dashboard() {
     draw_box "$sys_top" 0 "$col_w" "$sys_h" "[3] SECURITY DESK" "$c2"
     tput cup $((sys_top + 2)) 2
     if [ "$sel" -eq 2 ]; then
-        printf "%s%s %s OPEN SECURITY COMMAND DESK %s" "$BG_SEL" "$C_WHITE" "$GLYPH_ARROW" "$RESET"
+        printf "%s%s %s %s" "$BG_SEL" "$C_WHITE" "$GLYPH_ARROW" "$(fit_text "OPEN SECURITY COMMAND DESK" $((card_inner - 2)))" "$RESET"
     else
-        printf "%s%s Full SOC / NOC Monitoring & Control%s" "$C_PRIMARY" "$GLYPH_BULLET" "$RESET"
+        printf "%s%s %s%s" "$C_PRIMARY" "$GLYPH_BULLET" "$(fit_text "Full SOC / NOC Monitoring" $((card_inner - 2)))" "$RESET"
     fi
     tput cup $((sys_top + 4)) 2
-    printf "%s• Traffic, Ports, Postgres & CPU/RAM%s" "$C_TEXT" "$RESET"
+    printf "%s%s%s" "$C_TEXT" "$(fit_text "• Traffic, Ports, Postgres & CPU" "$card_inner")" "$RESET"
     tput cup $((sys_top + 5)) 2
-    printf "%s• Scramble 512 Keys / Re-Sign Ed25519%s" "$C_TEXT" "$RESET"
+    printf "%s%s%s" "$C_TEXT" "$(fit_text "• Scramble 512 Keys / Ed25519" "$card_inner")" "$RESET"
     tput cup $((sys_top + 6)) 2
-    printf "%s• Close / Ban / Block / Report Threats%s" "$C_ERR" "$RESET"
+    printf "%s%s%s" "$C_ERR" "$(fit_text "• Close / Ban / Block / Report" "$card_inner")" "$RESET"
 
     draw_box "$sys_top" "$right_x" "$col_w" "$sys_h" "[4] SETTINGS & PROFILE" "$c3"
     tput cup $((sys_top + 2)) $((right_x + 2))
     if [ "$sel" -eq 3 ]; then
-        printf "%s%s %s OPEN SETTINGS & PROFILE %s" "$BG_SEL" "$C_WHITE" "$GLYPH_ARROW" "$RESET"
+        printf "%s%s %s %s" "$BG_SEL" "$C_WHITE" "$GLYPH_ARROW" "$(fit_text "OPEN SETTINGS & PROFILE" $((card_inner - 2)))" "$RESET"
     else
-        printf "%s%s Customize Appearance & Identity%s" "$C_PRIMARY" "$GLYPH_BULLET" "$RESET"
+        printf "%s%s %s%s" "$C_PRIMARY" "$GLYPH_BULLET" "$(fit_text "Customize Appearance & Identity" $((card_inner - 2)))" "$RESET"
     fi
     tput cup $((sys_top + 4)) $((right_x + 2))
-    printf "%s• Theme: %-9s │ Glyphs: %-6s%s" "$C_TEXT" "$APP_THEME" "$APP_FONT_STYLE" "$RESET"
+    printf "%s%s%s" "$C_TEXT" "$(fit_text "• Theme: $APP_THEME | Glyphs: $APP_FONT_STYLE" "$card_inner")" "$RESET"
     tput cup $((sys_top + 5)) $((right_x + 2))
-    printf "%s• User: %-10s │ Node: %-8s%s" "$C_TEXT" "$APP_USERNAME" "$APP_DEVICE" "$RESET"
+    printf "%s%s%s" "$C_TEXT" "$(fit_text "• User: $APP_USERNAME | Node: $APP_DEVICE" "$card_inner")" "$RESET"
     tput cup $((sys_top + 6)) $((right_x + 2))
-    printf "%s• Matrix Chat Bridge: [PLANNED MODULE]%s" "$C_MUTED" "$RESET"
+    printf "%s%s%s" "$C_MUTED" "$(fit_text "• 2FA Gate: $([ "$APP_2FA_ENABLED" = "1" ] && echo "ON" || echo "OFF") | v${APP_VERSION}" "$card_inner")" "$RESET"
 
     tput cup $((TERM_LINES - 2)) 1
     printf "%s ←/→/↑/↓ %s Move  %s 1-4 / Enter %s Open Desk  %s q %s Lock & Quit" \
         "$BG_KEY" "$RESET" "$BG_KEY" "$RESET" "$BG_KEY" "$RESET"
     tput cup $((TERM_LINES - 1)) 1
-    printf "%s" "$STATUS_MSG"
+    printf "%s" "$(fit_text "$STATUS_MSG" $((TERM_COLS - 2)))"
+    STATUS_MSG=""
 }
 
 # ==============================================================================
 # BOOT SEQUENCE
 # ==============================================================================
+if [ "$SHOW_STATUS" -eq 1 ]; then
+    ensure_triple_512_keys
+    echo "ssh-vault v${APP_VERSION}"
+    echo "Operator:   ${APP_USERNAME}@${APP_DEVICE}"
+    echo "Key Epoch:  #$(get_key_epoch) ($(get_master_fp))"
+    echo "SSH Key FP: $(get_ssh_fp)"
+    echo "Crypto:     $(detect_crypto_engine)"
+    echo "Postgres:   $(check_postgres_status)"
+    echo "Alerts:     $(count_intrusion_signals)"
+    exit 0
+fi
+
 STATUS_MSG="${C_ALT}✦ Authenticated. Welcome back, ${APP_USERNAME}.${RESET}"
 auth_gate
 
