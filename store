@@ -1,6 +1,6 @@
 #!/bin/bash
 # CUSTOM_SCRIPT
-# DESC: Browse, install, update, and manage standalone scripts from the OrangeOS Store.
+# DESC: Browse, explore, install, and auto-update scripts from the OrangeOS Store.
 # ARGS:
 
 if [ "${MANAGE_SCRIPTS_ACTIVE:-0}" != "1" ]; then
@@ -22,30 +22,100 @@ touch "$VERSIONS_FILE"
 AUTO_UPDATE=$(grep -E '^AUTO_UPDATE=' "$CONFIG_FILE" 2>/dev/null | tail -n 1 | cut -d'=' -f2- | tr -d '"'\''')
 [ -z "$AUTO_UPDATE" ] && AUTO_UPDATE="true"
 
-# Colors matching manage-scripts / cleanup
+# ==============================================================================
+# BRIGHT & BOLD 256-COLOR PALETTE (OrangeOS + Antigravity Accent Theme)
+# ==============================================================================
 RESET=$'\033[0m'
 BOLD=$'\033[1m'
-REV=$'\033[7m'
-C_TITLE=$'\033[38;5;183m'
-C_OK=$'\033[38;5;158m'
-C_INFO=$'\033[38;5;153m'
-C_WARN=$'\033[38;5;223m'
-C_ERR=$'\033[38;5;210m'
-C_MUTED=$'\033[38;5;245m'
+DIM=$'\033[2m'
 
-# TUI lifecycle & cleanup
+# OrangeOS Brand Gradient & Warm Accents
+C_ORANGE_1=$'\033[1;38;5;202m'  # Deep Vibrant Orange
+C_ORANGE_2=$'\033[1;38;5;208m'  # Electric Orange
+C_ORANGE_3=$'\033[1;38;5;214m'  # Bright Amber Gold
+C_ORANGE_4=$'\033[1;38;5;220m'  # Radiant Yellow-Gold
+C_CORAL=$'\033[1;38;5;203m'     # Coral Red
+
+# Antigravity Cosmic / Neon Accents
+C_CYAN=$'\033[1;38;5;51m'       # Electric Aqua/Cyan
+C_SKY=$'\033[1;38;5;117m'       # Bright Sky Blue
+C_VIOLET=$'\033[1;38;5;141m'    # Neon Violet
+C_MAGENTA=$'\033[1;38;5;213m'   # Bright Pink/Magenta
+C_OK=$'\033[1;38;5;84m'         # Bright Emerald Mint
+C_WARN=$'\033[1;38;5;220m'      # Bright Gold Warning
+C_ERR=$'\033[1;38;5;203m'       # Bright Coral Error
+C_INFO=$'\033[1;38;5;153m'      # Soft Ice Blue
+C_TITLE=$'\033[1;38;5;214m'     # Bold Amber Title
+C_WHITE=$'\033[1;38;5;255m'     # Pure Bold White
+C_TEXT=$'\033[38;5;252m'        # Crisp Light Gray
+C_MUTED=$'\033[38;5;245m'       # Muted Slate
+C_BORDER=$'\033[38;5;208m'      # Orange Pane Border
+C_BORDER_ALT=$'\033[38;5;39m'   # Cyan-Blue Pane Border
+C_BORDER_DIM=$'\033[38;5;239m'  # Subtle Divider
+
+# Pill & Bar Backgrounds
+BG_HERO=$'\033[48;5;234m'
+BG_SEL=$'\033[48;5;25m'
+BG_SEL_TEXT=$'\033[1;38;5;255m'
+BG_KEY=$'\033[48;5;237;38;5;221;1m'
+BG_BADGE_OK=$'\033[48;5;22;38;5;84;1m'
+BG_BADGE_UPD=$'\033[48;5;130;38;5;220;1m'
+BG_BADGE_AVAIL=$'\033[48;5;24;38;5;51;1m'
+BG_BADGE_UNREL=$'\033[48;5;237;38;5;246;1m'
+
+# ==============================================================================
+# TUI LIFECYCLE & TERMINAL HELPERS
+# ==============================================================================
+TERM_COLS=80
+TERM_LINES=24
+IN_ALT_SCREEN=0
+
 enter_tui() {
-    tput smcup 2>/dev/null || true
-    tput civis 2>/dev/null || true
+    if [ "$IN_ALT_SCREEN" -eq 0 ]; then
+        tput smcup 2>/dev/null || true
+        tput civis 2>/dev/null || true
+        IN_ALT_SCREEN=1
+    fi
 }
 
 exit_tui() {
-    tput cnorm 2>/dev/null || true
-    tput rmcup 2>/dev/null || true
+    if [ "$IN_ALT_SCREEN" -eq 1 ]; then
+        tput cnorm 2>/dev/null || true
+        tput rmcup 2>/dev/null || true
+        IN_ALT_SCREEN=0
+    fi
 }
 trap exit_tui EXIT INT TERM
 
-# Read a single keypress (handles Up/Down arrow escape sequences)
+get_term_size() {
+    TERM_COLS=$(tput cols 2>/dev/null || echo 80)
+    TERM_LINES=$(tput lines 2>/dev/null || echo 24)
+    [ "$TERM_COLS" -lt 48 ] && TERM_COLS=48
+    [ "$TERM_LINES" -lt 18 ] && TERM_LINES=18
+}
+
+repeat_char() {
+    local ch="$1" count="$2"
+    [ "$count" -le 0 ] && return
+    local out
+    printf -v out "%*s" "$count" ""
+    printf "%s" "${out// /$ch}"
+}
+
+fit_text() {
+    local text="$1" width="$2"
+    [ "$width" -le 0 ] && return
+    if [ "${#text}" -gt "$width" ]; then
+        if [ "$width" -gt 3 ]; then
+            text="${text:0:$((width - 3))}..."
+        else
+            text="${text:0:$width}"
+        fi
+    fi
+    printf "%-*s" "$width" "$text"
+}
+
+# Read a single keypress (handles Up/Down/Left/Right arrow escape sequences)
 read_key() {
     local k seq
     IFS= read -rsn1 k </dev/tty || { echo "QUIT"; return; }
@@ -54,6 +124,8 @@ read_key() {
         case "$seq" in
             "[A") echo "UP" ;;
             "[B") echo "DOWN" ;;
+            "[C") echo "RIGHT" ;;
+            "[D") echo "LEFT" ;;
             *)    echo "ESC" ;;
         esac
     elif [[ "$k" == "" ]]; then
@@ -63,6 +135,9 @@ read_key() {
     fi
 }
 
+# ==============================================================================
+# NETWORK & REGISTRY HELPERS
+# ==============================================================================
 http_get() {
     local url="$1"
     if command -v curl >/dev/null 2>&1; then
@@ -208,11 +283,11 @@ install_or_update_script() {
     local name="$1" tag_prefix="$2" asset_name="$3" releases_json="${4:-}"
     local release_info latest_ver dl_url tmp_file
 
-    [[ "$name" =~ ^[A-Za-z0-9._-]+$ ]] || { STATUS_MSG="${C_ERR}Invalid script name: ${name}${RESET}"; return 1; }
+    [[ "$name" =~ ^[A-Za-z0-9._-]+$ ]] || { STATUS_MSG="${C_ERR}✗ Invalid script name: ${name}${RESET}"; return 1; }
 
     release_info=$(get_latest_release "$tag_prefix" "$asset_name" "$releases_json")
     if [ -z "$release_info" ]; then
-        STATUS_MSG="${C_ERR}No release found for '${name}' (${tag_prefix}*).${RESET}"
+        STATUS_MSG="${C_ERR}✗ No release found for '${name}' (${tag_prefix}*).${RESET}"
         return 1
     fi
 
@@ -224,27 +299,75 @@ install_or_update_script() {
         chmod +x "$tmp_file"
         mv "$tmp_file" "$STORE_DIR/$name"
         set_installed_version "$name" "$latest_ver"
-        STATUS_MSG="${C_OK}Installed ${name} v${latest_ver}.${RESET}"
+        STATUS_MSG="${C_OK}✓ Installed ${C_WHITE}${name}${C_OK} v${latest_ver}!${RESET}"
     else
         rm -f "$tmp_file"
-        STATUS_MSG="${C_ERR}Download failed for ${name}.${RESET}"
+        STATUS_MSG="${C_ERR}✗ Download failed for ${name}.${RESET}"
         return 1
     fi
 }
 
-# Load catalog into arrays
+# ==============================================================================
+# CATALOG STATE & FILTERING
+# ==============================================================================
 declare -a NAMES=() DESCS=() PREFIXES=() ASSETS=() CUR_VERS=() LATEST_VERS=()
+declare -a FILTERED_IDX=()
 RELEASES_JSON=""
 STATUS_MSG=""
+FILTER_MODE="ALL"   # ALL | INSTALLED | UPDATES
+SCROLL_OFFSET=0
 
-refresh_catalog() {
+count_installed() {
+    local c=0 i
+    for ((i = 0; i < ${#NAMES[@]}; i++)); do
+        [ -n "${CUR_VERS[$i]}" ] && ((c++))
+    done
+    echo "$c"
+}
+
+count_updates() {
+    local c=0 i
+    for ((i = 0; i < ${#NAMES[@]}; i++)); do
+        if [ -n "${CUR_VERS[$i]}" ] && [ -n "${LATEST_VERS[$i]}" ] && [ "${CUR_VERS[$i]}" != "${LATEST_VERS[$i]}" ]; then
+            ((c++))
+        fi
+    done
+    echo "$c"
+}
+
+rebuild_filtered() {
+    FILTERED_IDX=()
+    local i
+    for ((i = 0; i < ${#NAMES[@]}; i++)); do
+        case "$FILTER_MODE" in
+            ALL)
+                FILTERED_IDX+=("$i")
+                ;;
+            INSTALLED)
+                [ -n "${CUR_VERS[$i]}" ] && FILTERED_IDX+=("$i")
+                ;;
+            UPDATES)
+                if [ -n "${CUR_VERS[$i]}" ] && [ -n "${LATEST_VERS[$i]}" ] && [ "${CUR_VERS[$i]}" != "${LATEST_VERS[$i]}" ]; then
+                    FILTERED_IDX+=("$i")
+                fi
+                ;;
+        esac
+    done
+}
+
+load_catalog_from_data() {
+    local reg_json="$1" rel_json="$2" auto_mode="${3:-}"
     NAMES=(); DESCS=(); PREFIXES=(); ASSETS=(); CUR_VERS=(); LATEST_VERS=()
-    local reg_json entries
-    reg_json=$(fetch_registry)
-    [ -z "$reg_json" ] && { STATUS_MSG="${C_ERR}Could not reach Store registry.${RESET}"; return; }
-    entries=$(parse_registry "$reg_json")
-    RELEASES_JSON=$(http_get "https://api.github.com/repos/${GITHUB_REPO}/releases?per_page=100")
+    RELEASES_JSON="$rel_json"
 
+    [ -z "$reg_json" ] && {
+        STATUS_MSG="${C_ERR}✗ Could not reach Store registry.${RESET}"
+        rebuild_filtered
+        return 1
+    }
+
+    local entries
+    entries=$(parse_registry "$reg_json")
     while IFS='|' read -r name desc tag_prefix asset_name; do
         [ -z "$name" ] && continue
         local cur_ver release_info latest_ver
@@ -260,121 +383,637 @@ refresh_catalog() {
         CUR_VERS+=("$cur_ver")
         LATEST_VERS+=("$latest_ver")
 
-        # Silent auto-update on launch if enabled
-        if [ "${1:-}" = "auto" ] && [ "$AUTO_UPDATE" = "true" ] && [ -n "$cur_ver" ] && [ -n "$latest_ver" ] && [ "$cur_ver" != "$latest_ver" ]; then
+        if [ "$auto_mode" = "auto" ] && [ "$AUTO_UPDATE" = "true" ] && [ -n "$cur_ver" ] && [ -n "$latest_ver" ] && [ "$cur_ver" != "$latest_ver" ]; then
             install_or_update_script "$name" "$tag_prefix" "$asset_name" "$RELEASES_JSON" && CUR_VERS[-1]="$latest_ver"
         fi
     done <<< "$entries"
+    rebuild_filtered
+}
+
+fetch_catalog_to_dir() {
+    local out_dir="$1"
+    fetch_registry > "$out_dir/reg.json"
+    http_get "https://api.github.com/repos/${GITHUB_REPO}/releases?per_page=100" > "$out_dir/rel.json"
+}
+
+refresh_catalog() {
+    local tmp_dir
+    tmp_dir=$(mktemp -d)
+    if run_with_spinner "Refreshing OrangeOS Store catalog..." fetch_catalog_to_dir "$tmp_dir"; then
+        local reg_json="" rel_json=""
+        [ -f "$tmp_dir/reg.json" ] && reg_json=$(cat "$tmp_dir/reg.json")
+        [ -f "$tmp_dir/rel.json" ] && rel_json=$(cat "$tmp_dir/rel.json")
+        rm -rf "$tmp_dir"
+        load_catalog_from_data "$reg_json" "$rel_json" "${1:-}"
+        return 0
+    fi
+    rm -rf "$tmp_dir"
+    return 1
+}
+
+# ==============================================================================
+# ANTIGRAVITY-INSPIRED STARTUP SPLASH & PARTICLE ANIMATION
+# ==============================================================================
+play_startup_and_load() {
+    get_term_size
+    tput clear 2>/dev/null || true
+
+    # Fetch registry & releases in background while the intro animation plays
+    local tmp_dir
+    tmp_dir=$(mktemp -d)
+    (
+        fetch_registry > "$tmp_dir/reg.json"
+        http_get "https://api.github.com/repos/${GITHUB_REPO}/releases?per_page=100" > "$tmp_dir/rel.json"
+        touch "$tmp_dir/done"
+    ) &
+    local bg_pid=$!
+
+    local mid_y=$(( TERM_LINES / 2 ))
+    local logo_top=$(( mid_y - 5 ))
+    [ "$logo_top" -lt 2 ] && logo_top=2
+
+    local wide_logo=0
+    [ "$TERM_COLS" -ge 70 ] && wide_logo=1
+
+    # 3-line bold block typography
+    local L1="█▀█ █▀█ ▄▀█ █▄░█ █▀▀ █▀▀ █▀█ █▀   █▀ ▀█▀ █▀█ █▀█ █▀▀"
+    local L2="█▄█ █▀▄ █▀█ █░▀█ █▄█ ██▄ █▄█ ▄█   ▄█ ░█░ █▄█ █▀▄ ██▄"
+    local L3="▀░▀ ▀░▀ ▀░▀ ▀░░▀ ▀▀▀ ▀▀▀ ▀▀▀ ▀▀   ▀▀ ░▀░ ▀▀▀ ▀░▀ ▀▀▀"
+    local logo_w=${#L1}
+
+    local S1="✦  O R A N G E O S   S T O R E  ✦"
+    local small_w=${#S1}
+
+    local -a wave_colors=("$C_ORANGE_1" "$C_ORANGE_2" "$C_ORANGE_3" "$C_ORANGE_4" "$C_CYAN" "$C_VIOLET" "$C_MAGENTA" "$C_ORANGE_3")
+    local -a orbit_chars=("✦" "◈" "✧" "⋆" "·" "◦" "✦" "◈")
+    local -a status_steps=(
+        "Igniting OrangeOS Storefront..."
+        "Connecting to GitHub Registry..."
+        "Syncing Release Manifests..."
+        "Polishing Storefront Showcase..."
+    )
+
+    local bar_w=36
+    [ "$TERM_COLS" -lt 56 ] && bar_w=24
+    local bar_x=$(( (TERM_COLS - bar_w - 4) / 2 ))
+    [ "$bar_x" -lt 2 ] && bar_x=2
+
+    local frame=0 max_frames=14
+    local skipped=0
+
+    while [ "$frame" -lt "$max_frames" ] || [ ! -f "$tmp_dir/done" ]; do
+        # Non-blocking keypress check so user can skip the intro anytime
+        local k=""
+        if IFS= read -rsn1 -t 0.055 k </dev/tty 2>/dev/null; then
+            if [ -f "$tmp_dir/done" ]; then
+                skipped=1
+                break
+            fi
+        fi
+
+        local c1="${wave_colors[$(( frame % ${#wave_colors[@]} ))]}"
+        local c2="${wave_colors[$(( (frame + 2) % ${#wave_colors[@]} ))]}"
+        local c3="${wave_colors[$(( (frame + 4) % ${#wave_colors[@]} ))]}"
+
+        # Floating Antigravity-style particle constellations above & below the logo
+        local p_y1=$(( logo_top - 2 ))
+        local p_y2=$(( logo_top + 5 ))
+        [ "$p_y1" -ge 1 ] && {
+            tput cup "$p_y1" 0
+            tput el 2>/dev/null || true
+            local p1_x=$(( (TERM_COLS / 2) - 18 + (frame * 2) % 12 ))
+            local p2_x=$(( (TERM_COLS / 2) + 14 - (frame * 2) % 10 ))
+            local oc1="${orbit_chars[$(( frame % ${#orbit_chars[@]} ))]}"
+            local oc2="${orbit_chars[$(( (frame + 3) % ${#orbit_chars[@]} ))]}"
+            tput cup "$p_y1" "$p1_x"
+            printf "%s%s%s" "$C_CYAN" "$oc1" "$RESET"
+            tput cup "$p_y1" "$p2_x"
+            printf "%s%s%s" "$C_MAGENTA" "$oc2" "$RESET"
+        }
+
+        if [ "$wide_logo" -eq 1 ]; then
+            local lx=$(( (TERM_COLS - logo_w) / 2 ))
+            [ "$lx" -lt 1 ] && lx=1
+            tput cup "$logo_top" "$lx"
+            printf "%s%s%s" "$c1" "$L1" "$RESET"
+            tput cup $((logo_top + 1)) "$lx"
+            printf "%s%s%s" "$c2" "$L2" "$RESET"
+            tput cup $((logo_top + 2)) "$lx"
+            printf "%s%s%s" "$c3" "$L3" "$RESET"
+        else
+            local sx=$(( (TERM_COLS - small_w) / 2 ))
+            [ "$sx" -lt 1 ] && sx=1
+            tput cup $((logo_top + 1)) "$sx"
+            printf "%s%s%s" "$c2" "$S1" "$RESET"
+        fi
+
+        # Tagline reveal
+        local tag="CURATED SCRIPTS & UTILITIES FOR ORANGEOS"
+        local tx=$(( (TERM_COLS - ${#tag}) / 2 ))
+        [ "$tx" -lt 1 ] && tx=1
+        tput cup $((logo_top + 4)) "$tx"
+        printf "%s%s%s" "$C_SKY" "$tag" "$RESET"
+
+        # Lower particle drift
+        [ "$p_y2" -lt "$TERM_LINES" ] && {
+            tput cup "$p_y2" 0
+            tput el 2>/dev/null || true
+            local p3_x=$(( (TERM_COLS / 2) - 10 + (frame * 3) % 20 ))
+            local oc3="${orbit_chars[$(( (frame + 5) % ${#orbit_chars[@]} ))]}"
+            tput cup "$p_y2" "$p3_x"
+            printf "%s%s%s" "$C_VIOLET" "$oc3" "$RESET"
+        }
+
+        # Animated comet progress bar
+        local prog=$(( frame + 1 ))
+        [ "$prog" -gt "$max_frames" ] && prog="$max_frames"
+        local filled=$(( (prog * bar_w) / max_frames ))
+        [ "$filled" -lt 1 ] && filled=1
+        local empty=$(( bar_w - filled ))
+        local bar_fill="" bar_emp=""
+        [ "$filled" -gt 1 ] && bar_fill=$(repeat_char "━" $((filled - 1)))
+        bar_emp=$(repeat_char "─" "$empty")
+
+        local bar_y=$(( logo_top + 6 ))
+        [ "$bar_y" -lt $((TERM_LINES - 2)) ] && {
+            tput cup "$bar_y" "$bar_x"
+            printf "%s%s%s✦%s%s%s" "$C_ORANGE_2" "$bar_fill" "$C_CYAN" "$C_BORDER_DIM" "$bar_emp" "$RESET"
+
+            local step_idx=$(( (frame * ${#status_steps[@]}) / max_frames ))
+            [ "$step_idx" -ge "${#status_steps[@]}" ] && step_idx=$(( ${#status_steps[@]} - 1 ))
+            local st="${status_steps[$step_idx]}"
+            local st_x=$(( (TERM_COLS - ${#st}) / 2 ))
+            [ "$st_x" -lt 1 ] && st_x=1
+            tput cup $((bar_y + 1)) 0
+            tput el 2>/dev/null || true
+            tput cup $((bar_y + 1)) "$st_x"
+            printf "%s%s%s" "$C_MUTED" "$st" "$RESET"
+        }
+
+        ((frame++))
+        # Cap safety wait if offline/slow
+        [ "$frame" -gt 120 ] && break
+    done
+
+    wait "$bg_pid" 2>/dev/null || true
+    local reg_json="" rel_json=""
+    [ -f "$tmp_dir/reg.json" ] && reg_json=$(cat "$tmp_dir/reg.json")
+    [ -f "$tmp_dir/rel.json" ] && rel_json=$(cat "$tmp_dir/rel.json")
+    rm -rf "$tmp_dir"
+
+    load_catalog_from_data "$reg_json" "$rel_json" "auto"
+    [ -z "$STATUS_MSG" ] && STATUS_MSG="${C_CYAN}✦ Welcome to the OrangeOS Storefront!${RESET}"
+    [ "$skipped" -eq 0 ] && sleep 0.08
+}
+
+# Animated spinner for interactive downloads / refreshes
+run_with_spinner() {
+    local label="$1"
+    shift
+    local -a spin=("✦" "◈" "✧" "◈")
+    local i=0
+    local tmp_rc
+    tmp_rc=$(mktemp)
+
+    (
+        "$@"
+        echo "$?" > "$tmp_rc"
+    ) &
+    local pid=$!
+
+    while kill -0 "$pid" 2>/dev/null; do
+        get_term_size
+        local row=$((TERM_LINES - 1))
+        tput cup "$row" 0
+        tput el 2>/dev/null || true
+        printf " %s%s%s %s%s%s" "$C_CYAN" "${spin[$((i % 4))]}" "$RESET" "$C_ORANGE_3" "$label" "$RESET"
+        ((i++))
+        sleep 0.08
+    done
+
+    wait "$pid" 2>/dev/null || true
+    local rc=1
+    [ -s "$tmp_rc" ] && rc=$(cat "$tmp_rc")
+    rm -f "$tmp_rc"
+    return "$rc"
+}
+
+# ==============================================================================
+# STOREFRONT RENDERING
+# ==============================================================================
+draw_hero_header() {
+    local total="${#NAMES[@]}"
+    local installed
+    installed=$(count_installed)
+    local updates
+    updates=$(count_updates)
+
+    local auto_pill
+    if [ "$AUTO_UPDATE" = "true" ]; then
+        auto_pill="${BG_BADGE_OK} ⚡ AUTO-UPDATE ON ${RESET}"
+    else
+        auto_pill="${BG_BADGE_UNREL} ○ AUTO-UPDATE OFF ${RESET}"
+    fi
+
+    tput cup 0 0
+    printf "%s%*s%s" "$BG_HERO" "$TERM_COLS" "" "$RESET"
+    tput cup 1 0
+    printf "%s%*s%s" "$BG_HERO" "$TERM_COLS" "" "$RESET"
+    tput cup 2 0
+    printf "%s%*s%s" "$BG_HERO" "$TERM_COLS" "" "$RESET"
+
+    if [ "$TERM_COLS" -ge 78 ]; then
+        tput cup 0 2
+        printf "%s%s█▀█ █▀█ ▄▀█ █▄░█ █▀▀ █▀▀ █▀█ █▀  %s█▀ ▀█▀ █▀█ █▀█ █▀▀%s" \
+            "$BG_HERO" "$C_ORANGE_2" "$C_CYAN" "$RESET"
+        tput cup 1 2
+        printf "%s%s█▄█ █▀▄ █▀█ █░▀█ █▄█ ██▄ █▄█ ▄█  %s▄█ ░█░ █▄█ █▀▄ ██▄%s" \
+            "$BG_HERO" "$C_ORANGE_4" "$C_SKY" "$RESET"
+
+        # Right-aligned live stats pills
+        local stat_plain="◈ ${total} Avail  ✓ ${installed} Installed  ⚡ ${updates} Updates"
+        local stat_x=$(( TERM_COLS - ${#stat_plain} - 4 ))
+        if [ "$stat_x" -gt 58 ]; then
+            tput cup 0 "$stat_x"
+            printf "%s%s◈ %s%s Avail  %s✓ %s%s Installed  %s⚡ %s%s Updates%s" \
+                "$BG_HERO" "$C_CYAN" "$total" "$C_TEXT" \
+                "$C_OK" "$installed" "$C_TEXT" \
+                "$C_WARN" "$updates" "$C_TEXT" "$RESET"
+            tput cup 1 "$((TERM_COLS - 21))"
+            printf "%s%s%s" "$BG_HERO" "$auto_pill" "$RESET"
+        fi
+    else
+        tput cup 0 2
+        printf "%s%s✦ ORANGEOS SCRIPT STORE%s" "$BG_HERO" "$C_ORANGE_3" "$RESET"
+        tput cup 1 2
+        printf "%s%s◈ %s Avail  %s✓ %s Installed  %s⚡ %s Updates%s" \
+            "$BG_HERO" "$C_CYAN" "$total" "$C_OK" "$installed" "$C_WARN" "$updates" "$RESET"
+    fi
+
+    # Sub-header bar with filter pills
+    local f_all="${C_MUTED}All" f_inst="${C_MUTED}Installed" f_upd="${C_MUTED}Updates"
+    case "$FILTER_MODE" in
+        ALL)       f_all="${C_ORANGE_4}${BOLD}[All]" ;;
+        INSTALLED) f_inst="${C_OK}${BOLD}[Installed]" ;;
+        UPDATES)   f_upd="${C_WARN}${BOLD}[Updates]" ;;
+    esac
+
+    tput cup 2 2
+    printf "%s%sCurated Utilities & Extensions%s  %s│%s  View: %s %s %s%s" \
+        "$BG_HERO" "$C_SKY" "$RESET$BG_HERO" "$C_BORDER_DIM" "$BG_HERO" \
+        "$f_all$BG_HERO" "$f_inst$BG_HERO" "$f_upd" "$RESET"
+}
+
+draw_box_frame() {
+    local top="$1" left="$2" width="$3" height="$4" border_c="$5" title="$6" title_c="$7"
+    local inner=$((width - 2))
+    local title_len=${#title}
+    local dash_after=$((inner - title_len - 4))
+    [ "$dash_after" -lt 0 ] && dash_after=0
+
+    tput cup "$top" "$left"
+    printf "%s╭─ %s%s%s %s╮%s" "$border_c" "$title_c" "$title" "$border_c" "$(repeat_char "─" "$dash_after")" "$RESET"
+
+    local r
+    for ((r = 1; r < height - 1; r++)); do
+        tput cup $((top + r)) "$left"
+        printf "%s│%*s│%s" "$border_c" "$inner" "" "$RESET"
+    done
+
+    tput cup $((top + height - 1)) "$left"
+    printf "%s╰%s╯%s" "$border_c" "$(repeat_char "─" "$inner")" "$RESET"
+}
+
+draw_empty_showcase() {
+    local top="$1" left="$2" width="$3"
+    local inner=$((width - 4))
+    local row=$((top + 2))
+
+    tput cup "$row" $((left + 2))
+    if [ "${#NAMES[@]}" -eq 0 ]; then
+        printf "%s%s%s" "$C_ORANGE_3" "$(fit_text "✦ WELCOME TO THE ORANGEOS STOREFRONT" "$inner")" "$RESET"
+        ((row += 2))
+        tput cup "$row" $((left + 2))
+        printf "%s%s%s" "$C_WHITE" "$(fit_text "No scripts are published in store.json yet." "$inner")" "$RESET"
+        ((row += 2))
+        tput cup "$row" $((left + 2))
+        printf "%s%s%s" "$C_TEXT" "$(fit_text "As soon as scripts are added to the repository" "$inner")" "$RESET"
+        ((row++))
+        tput cup "$row" $((left + 2))
+        printf "%s%s%s" "$C_TEXT" "$(fit_text "catalog, they will appear right here with:" "$inner")" "$RESET"
+        ((row += 2))
+        tput cup "$row" $((left + 3))
+        printf "%s⬇%s %s%s" "$C_CYAN" "$RESET" "$C_SKY" "$(fit_text "One-click download & install" $((inner - 3)))" "$RESET"
+        ((row++))
+        tput cup "$row" $((left + 3))
+        printf "%s⚡%s %s%s" "$C_WARN" "$RESET" "$C_ORANGE_4" "$(fit_text "Automatic GitHub Release updates" $((inner - 3)))" "$RESET"
+        ((row++))
+        tput cup "$row" $((left + 3))
+        printf "%s✓%s %s%s" "$C_OK" "$RESET" "$C_TEXT" "$(fit_text "Instant integration in manage-scripts" $((inner - 3)))" "$RESET"
+        ((row += 2))
+        tput cup "$row" $((left + 2))
+        printf "%s%s%s" "$C_MUTED" "$(fit_text "Press [r] to refresh or [a] for Auto-Update." "$inner")" "$RESET"
+    else
+        printf "%s%s%s" "$C_WARN" "$(fit_text "◈ No scripts match filter: $FILTER_MODE" "$inner")" "$RESET"
+        ((row += 2))
+        tput cup "$row" $((left + 2))
+        printf "%s%s%s" "$C_TEXT" "$(fit_text "Press [f] to switch back to All scripts." "$inner")" "$RESET"
+    fi
+}
+
+draw_inspector_pane() {
+    local top="$1" left="$2" width="$3" height="$4" sel_idx="$5"
+    draw_box_frame "$top" "$left" "$width" "$height" "$C_BORDER_ALT" "✦ SCRIPT SPOTLIGHT" "$C_CYAN"
+
+    local inner=$((width - 4))
+    local row=$((top + 2))
+    local max_row=$((top + height - 2))
+
+    if [ "${#FILTERED_IDX[@]}" -eq 0 ]; then
+        tput cup "$row" $((left + 2))
+        printf "%s%s%s" "$C_CYAN" "$(fit_text "STOREFRONT DETAILS" "$inner")" "$RESET"
+        ((row += 2))
+        tput cup "$row" $((left + 2))
+        printf "%sRepo:%s   %s%s%s" "$C_MUTED" "$RESET" "$C_WHITE" "$(fit_text "$GITHUB_REPO" $((inner - 8)))" "$RESET"
+        ((row++))
+        tput cup "$row" $((left + 2))
+        printf "%sTarget:%s %s%s%s" "$C_MUTED" "$RESET" "$C_SKY" "$(fit_text "$STORE_DIR" $((inner - 8)))" "$RESET"
+        ((row += 2))
+        tput cup "$row" $((left + 2))
+        printf "%s%s%s" "$C_ORANGE_3" "$(fit_text "HOW RELEASES WORK" "$inner")" "$RESET"
+        ((row++))
+        tput cup "$row" $((left + 2))
+        printf "%s%s%s" "$C_TEXT" "$(fit_text "1. store.json lists each script" "$inner")" "$RESET"
+        ((row++))
+        tput cup "$row" $((left + 2))
+        printf "%s%s%s" "$C_TEXT" "$(fit_text "2. GitHub Releases host assets" "$inner")" "$RESET"
+        ((row++))
+        tput cup "$row" $((left + 2))
+        printf "%s%s%s" "$C_TEXT" "$(fit_text "3. Installed scripts run live" "$inner")" "$RESET"
+        return
+    fi
+
+    local idx="${FILTERED_IDX[$sel_idx]}"
+    local name="${NAMES[$idx]}"
+    local desc="${DESCS[$idx]}"
+    local prefix="${PREFIXES[$idx]}"
+    local asset="${ASSETS[$idx]}"
+    local cur="${CUR_VERS[$idx]}"
+    local lat="${LATEST_VERS[$idx]}"
+
+    # Title
+    tput cup "$row" $((left + 2))
+    printf "%s%s%s" "$C_ORANGE_3" "$(fit_text "◈ $name" "$inner")" "$RESET"
+    ((row++))
+
+    # Status pill
+    tput cup "$row" $((left + 2))
+    if [ -n "$cur" ] && [ -n "$lat" ] && [ "$cur" != "$lat" ]; then
+        printf "%s ⚡ UPDATE READY: v%s → v%s %s" "$BG_BADGE_UPD" "$cur" "$lat" "$RESET"
+    elif [ -n "$cur" ]; then
+        printf "%s ✓ INSTALLED v%s %s" "$BG_BADGE_OK" "$cur" "$RESET"
+    elif [ -n "$lat" ]; then
+        printf "%s ⬇ AVAILABLE v%s %s" "$BG_BADGE_AVAIL" "$lat" "$RESET"
+    else
+        printf "%s ◌ UNRELEASED %s" "$BG_BADGE_UNREL" "$RESET"
+    fi
+    ((row += 2))
+
+    # Word-wrapped description
+    local wrapped_line
+    while IFS= read -r wrapped_line; do
+        [ "$row" -gt $((max_row - 5)) ] && break
+        tput cup "$row" $((left + 2))
+        printf "%s%s%s" "$C_TEXT" "$(fit_text "$wrapped_line" "$inner")" "$RESET"
+        ((row++))
+    done < <(printf "%s\n" "$desc" | fold -s -w "$inner")
+
+    ((row++))
+    if [ "$row" -le $((max_row - 3)) ]; then
+        tput cup "$row" $((left + 2))
+        printf "%s%s%s" "$C_BORDER_DIM" "$(repeat_char "─" "$inner")" "$RESET"
+        ((row++))
+    fi
+
+    if [ "$row" -le $((max_row - 2)) ]; then
+        tput cup "$row" $((left + 2))
+        printf "%sLatest:%s  %s%s%s" "$C_MUTED" "$RESET" "$C_CYAN" "$(fit_text "${lat:+v$lat}" $((inner - 9)))" "$RESET"
+        ((row++))
+    fi
+    if [ "$row" -le $((max_row - 1)) ]; then
+        tput cup "$row" $((left + 2))
+        printf "%sPrefix:%s  %s%s%s" "$C_MUTED" "$RESET" "$C_VIOLET" "$(fit_text "${prefix}*" $((inner - 9)))" "$RESET"
+        ((row++))
+    fi
+    if [ "$row" -le "$max_row" ]; then
+        tput cup "$row" $((left + 2))
+        printf "%sAsset:%s   %s%s%s" "$C_MUTED" "$RESET" "$C_WHITE" "$(fit_text "$asset" $((inner - 9)))" "$RESET"
+        ((row++))
+    fi
+
+    # Call-to-action at bottom of inspector
+    if [ "$max_row" -ge "$row" ]; then
+        tput cup "$max_row" $((left + 2))
+        if [ -n "$cur" ] && [ -n "$lat" ] && [ "$cur" != "$lat" ]; then
+            printf "%s%s%s" "$C_WARN" "$(fit_text "▸ Press [Enter] to Update to v${lat}" "$inner")" "$RESET"
+        elif [ -n "$cur" ]; then
+            printf "%s%s%s" "$C_OK" "$(fit_text "✓ Ready in manage-scripts  ([x] Uninstall)" "$inner")" "$RESET"
+        elif [ -n "$lat" ]; then
+            printf "%s%s%s" "$C_CYAN" "$(fit_text "▸ Press [Enter] to Download & Install" "$inner")" "$RESET"
+        else
+            printf "%s%s%s" "$C_MUTED" "$(fit_text "◌ Waiting for first GitHub Release" "$inner")" "$RESET"
+        fi
+    fi
 }
 
 draw_ui() {
     local sel="$1"
-    local cols
-    cols=$(tput cols 2>/dev/null || echo 60)
-    local line
-    line=$(printf '%*s' "$cols" '' | tr ' ' '─')
+    get_term_size
+    tput clear 2>/dev/null || true
 
-    tput cup 0 0 2>/dev/null || clear
-    tput ed 2>/dev/null || true
+    draw_hero_header
 
-    echo -e "${C_TITLE}${BOLD} ORANGEOS SCRIPT STORE${RESET}  ${C_MUTED}(${#NAMES[@]} available)${RESET}"
-    echo -e "${C_MUTED}${line}${RESET}"
+    local body_top=4
+    local body_height=$((TERM_LINES - 7))
+    [ "$body_height" -lt 10 ] && body_height=10
 
-    if [ "${#NAMES[@]}" -eq 0 ]; then
-        echo -e "\n  ${C_MUTED}No scripts published in store.json yet.${RESET}\n"
+    local split_mode=0
+    [ "$TERM_COLS" -ge 86 ] && split_mode=1
+
+    local left_w=$((TERM_COLS - 2))
+    local right_col=0 right_w=0
+    if [ "$split_mode" -eq 1 ]; then
+        left_w=$(( (TERM_COLS * 54) / 100 ))
+        right_col=$((left_w + 2))
+        right_w=$((TERM_COLS - right_col - 1))
+    fi
+
+    draw_box_frame "$body_top" 1 "$left_w" "$body_height" "$C_BORDER" "◈ EXPLORE CATALOG" "$C_ORANGE_3"
+
+    local f_count="${#FILTERED_IDX[@]}"
+    if [ "$f_count" -eq 0 ]; then
+        draw_empty_showcase "$body_top" 1 "$left_w"
     else
-        local i badge
-        for ((i = 0; i < ${#NAMES[@]}; i++)); do
-            if [ -n "${CUR_VERS[$i]}" ]; then
-                if [ -n "${LATEST_VERS[$i]}" ] && [ "${CUR_VERS[$i]}" != "${LATEST_VERS[$i]}" ]; then
-                    badge="${C_WARN}[UPDATE v${CUR_VERS[$i]} -> v${LATEST_VERS[$i]}]${RESET}"
+        local inner=$((left_w - 4))
+        local list_top=$((body_top + 1))
+        local list_rows=$((body_height - 2))
+        local items_per_page=$((list_rows / 2))
+        [ "$items_per_page" -lt 1 ] && items_per_page=1
+
+        if [ "$sel" -lt "$SCROLL_OFFSET" ]; then
+            SCROLL_OFFSET="$sel"
+        elif [ "$sel" -ge $((SCROLL_OFFSET + items_per_page)) ]; then
+            SCROLL_OFFSET=$((sel - items_per_page + 1))
+        fi
+
+        local row="$list_top"
+        local max_row=$((body_top + body_height - 2))
+        local fi idx badge badge_plain name_w
+
+        for ((fi = SCROLL_OFFSET; fi < f_count; fi++)); do
+            [ "$row" -ge "$max_row" ] && break
+            idx="${FILTERED_IDX[$fi]}"
+
+            if [ -n "${CUR_VERS[$idx]}" ]; then
+                if [ -n "${LATEST_VERS[$idx]}" ] && [ "${CUR_VERS[$idx]}" != "${LATEST_VERS[$idx]}" ]; then
+                    badge="${BG_BADGE_UPD} ⚡ v${CUR_VERS[$idx]}→v${LATEST_VERS[$idx]} ${RESET}"
+                    badge_plain=" ⚡ v${CUR_VERS[$idx]}→v${LATEST_VERS[$idx]} "
                 else
-                    badge="${C_OK}[INSTALLED v${CUR_VERS[$i]}]${RESET}"
+                    badge="${BG_BADGE_OK} ✓ v${CUR_VERS[$idx]} ${RESET}"
+                    badge_plain=" ✓ v${CUR_VERS[$idx]} "
                 fi
-            elif [ -n "${LATEST_VERS[$i]}" ]; then
-                badge="${C_MUTED}[v${LATEST_VERS[$i]}]${RESET}"
+            elif [ -n "${LATEST_VERS[$idx]}" ]; then
+                badge="${BG_BADGE_AVAIL} ⬇ v${LATEST_VERS[$idx]} ${RESET}"
+                badge_plain=" ⬇ v${LATEST_VERS[$idx]} "
             else
-                badge="${C_MUTED}[UNRELEASED]${RESET}"
+                badge="${BG_BADGE_UNREL} ◌ UNRELEASED ${RESET}"
+                badge_plain=" ◌ UNRELEASED "
             fi
 
-            if [ "$i" -eq "$sel" ]; then
-                echo -e " ${C_TITLE}${BOLD}▸ ${REV} ${NAMES[$i]} ${RESET} ${badge}"
-                echo -e "     ${C_INFO}${DESCS[$i]}${RESET}"
+            name_w=$((inner - ${#badge_plain} - 4))
+            [ "$name_w" -lt 8 ] && name_w=8
+
+            tput cup "$row" 3
+            if [ "$fi" -eq "$sel" ]; then
+                printf "%s%s ▸ %s %s %s" "$BG_SEL" "$BG_SEL_TEXT" "$(fit_text "${NAMES[$idx]}" "$name_w")" "$badge" "$RESET"
+                tput cup $((row + 1)) 3
+                printf "   %s%s%s" "$C_SKY" "$(fit_text "${DESCS[$idx]}" $((inner - 3)))" "$RESET"
             else
-                echo -e "   ${BOLD}${NAMES[$i]}${RESET} ${badge}"
-                echo -e "     ${C_MUTED}${DESCS[$i]}${RESET}"
+                printf " %s○%s %s%s %s" "$C_ORANGE_2" "$RESET" "$C_WHITE" "$(fit_text "${NAMES[$idx]}" "$name_w")" "$badge"
+                tput cup $((row + 1)) 3
+                printf "   %s%s%s" "$C_MUTED" "$(fit_text "${DESCS[$idx]}" $((inner - 3)))" "$RESET"
             fi
+            ((row += 2))
         done
     fi
 
-    echo -e "${C_MUTED}${line}${RESET}"
-    local auto_tag
-    [ "$AUTO_UPDATE" = "true" ] && auto_tag="${C_OK}ON${RESET}" || auto_tag="${C_WARN}OFF${RESET}"
-    echo -e " ${BOLD}[↑/↓]${RESET} Navigate  ${BOLD}[Enter]${RESET} Install/Update  ${BOLD}[x]${RESET} Uninstall  ${BOLD}[u]${RESET} Update All"
-    echo -e " ${BOLD}[a]${RESET} Auto-Update: ${auto_tag}  ${BOLD}[r]${RESET} Refresh  ${BOLD}[q]${RESET} Back"
-    [ -n "$STATUS_MSG" ] && echo -e "\n ${STATUS_MSG}"
+    if [ "$split_mode" -eq 1 ] && [ "$right_w" -ge 28 ]; then
+        draw_inspector_pane "$body_top" "$right_col" "$right_w" "$body_height" "$sel"
+    fi
+
+    # Bottom Footer Bar & Status Toast
+    local foot_y=$((TERM_LINES - 3))
+    tput cup "$foot_y" 0
+    printf "%s%*s%s" "$BG_HERO" "$TERM_COLS" "" "$RESET"
+    tput cup "$foot_y" 1
+    printf "%s%s ↑/↓ %s Browse  %s Enter %s Install/Update  %s x %s Uninstall  %s u %s Update All  %s f %s Filter  %s a %s Auto  %s r %s Refresh  %s q %s Back%s" \
+        "$BG_HERO" \
+        "$BG_KEY" "$RESET$BG_HERO" \
+        "$BG_KEY" "$RESET$BG_HERO" \
+        "$BG_KEY" "$RESET$BG_HERO" \
+        "$BG_KEY" "$RESET$BG_HERO" \
+        "$BG_KEY" "$RESET$BG_HERO" \
+        "$BG_KEY" "$RESET$BG_HERO" \
+        "$BG_KEY" "$RESET$BG_HERO" \
+        "$BG_KEY" "$RESET$BG_HERO" "$RESET"
+
+    local stat_y=$((TERM_LINES - 1))
+    tput cup "$stat_y" 0
+    tput el 2>/dev/null || true
+    [ -n "$STATUS_MSG" ] && printf " %s" "$STATUS_MSG"
 }
 
+# ==============================================================================
+# MAIN STOREFRONT LOOP
+# ==============================================================================
 enter_tui
-STATUS_MSG="${C_INFO}Loading Store catalog...${RESET}"
-draw_ui 0
-refresh_catalog "auto"
-[ -z "$STATUS_MSG" ] && STATUS_MSG="${C_MUTED}Ready.${RESET}"
+play_startup_and_load
 
 SELECTED=0
 while true; do
+    f_count="${#FILTERED_IDX[@]}"
+    [ "$f_count" -gt 0 ] && [ "$SELECTED" -ge "$f_count" ] && SELECTED=$((f_count - 1))
+    [ "$SELECTED" -lt 0 ] && SELECTED=0
+
     draw_ui "$SELECTED"
     key=$(read_key)
     case "$key" in
         UP|k|K)
-            [ "${#NAMES[@]}" -gt 0 ] && SELECTED=$(( (SELECTED - 1 + ${#NAMES[@]}) % ${#NAMES[@]} ))
+            [ "$f_count" -gt 0 ] && SELECTED=$(( (SELECTED - 1 + f_count) % f_count ))
             ;;
         DOWN|j|J)
-            [ "${#NAMES[@]}" -gt 0 ] && SELECTED=$(( (SELECTED + 1) % ${#NAMES[@]} ))
+            [ "$f_count" -gt 0 ] && SELECTED=$(( (SELECTED + 1) % f_count ))
             ;;
         ENTER)
-            if [ "${#NAMES[@]}" -gt 0 ]; then
-                STATUS_MSG="${C_INFO}Installing ${NAMES[$SELECTED]}...${RESET}"
-                draw_ui "$SELECTED"
-                if install_or_update_script "${NAMES[$SELECTED]}" "${PREFIXES[$SELECTED]}" "${ASSETS[$SELECTED]}" "$RELEASES_JSON"; then
-                    CUR_VERS[$SELECTED]=$(get_installed_version "${NAMES[$SELECTED]}")
+            if [ "$f_count" -gt 0 ]; then
+                idx="${FILTERED_IDX[$SELECTED]}"
+                if run_with_spinner "Downloading ${NAMES[$idx]}..." \
+                    install_or_update_script "${NAMES[$idx]}" "${PREFIXES[$idx]}" "${ASSETS[$idx]}" "$RELEASES_JSON"; then
+                    CUR_VERS[$idx]=$(get_installed_version "${NAMES[$idx]}")
+                    STATUS_MSG="${C_OK}✓ Installed ${C_WHITE}${NAMES[$idx]}${C_OK} v${CUR_VERS[$idx]}!${RESET}"
+                else
+                    STATUS_MSG="${C_ERR}✗ Could not install ${NAMES[$idx]} (check release/network).${RESET}"
                 fi
             fi
             ;;
         x|X)
-            if [ "${#NAMES[@]}" -gt 0 ] && [ -n "${CUR_VERS[$SELECTED]}" ]; then
-                rm -f "$STORE_DIR/${NAMES[$SELECTED]}"
-                remove_installed_version "${NAMES[$SELECTED]}"
-                CUR_VERS[$SELECTED]=""
-                STATUS_MSG="${C_WARN}Uninstalled ${NAMES[$SELECTED]}.${RESET}"
-            else
-                STATUS_MSG="${C_MUTED}Script is not installed.${RESET}"
+            if [ "$f_count" -gt 0 ]; then
+                idx="${FILTERED_IDX[$SELECTED]}"
+                if [ -n "${CUR_VERS[$idx]}" ]; then
+                    rm -f "$STORE_DIR/${NAMES[$idx]}"
+                    remove_installed_version "${NAMES[$idx]}"
+                    CUR_VERS[$idx]=""
+                    rebuild_filtered
+                    STATUS_MSG="${C_WARN}✦ Uninstalled ${NAMES[$idx]}.${RESET}"
+                else
+                    STATUS_MSG="${C_MUTED}Script is not installed.${RESET}"
+                fi
             fi
             ;;
         u|U)
-            STATUS_MSG="${C_INFO}Checking for updates...${RESET}"
-            draw_ui "$SELECTED"
             updated=0
             for ((i = 0; i < ${#NAMES[@]}; i++)); do
                 if [ -n "${CUR_VERS[$i]}" ] && [ -n "${LATEST_VERS[$i]}" ] && [ "${CUR_VERS[$i]}" != "${LATEST_VERS[$i]}" ]; then
-                    if install_or_update_script "${NAMES[$i]}" "${PREFIXES[$i]}" "${ASSETS[$i]}" "$RELEASES_JSON"; then
+                    if run_with_spinner "Updating ${NAMES[$i]}..." \
+                        install_or_update_script "${NAMES[$i]}" "${PREFIXES[$i]}" "${ASSETS[$i]}" "$RELEASES_JSON"; then
                         CUR_VERS[$i]="${LATEST_VERS[$i]}"
                         updated=$((updated + 1))
                     fi
                 fi
             done
-            [ "$updated" -eq 0 ] && STATUS_MSG="${C_OK}All installed scripts are up to date.${RESET}" || STATUS_MSG="${C_OK}Updated ${updated} script(s).${RESET}"
+            rebuild_filtered
+            [ "$updated" -eq 0 ] && STATUS_MSG="${C_OK}✓ All installed scripts are up to date.${RESET}" || STATUS_MSG="${C_OK}✓ Updated ${updated} script(s).${RESET}"
+            ;;
+        f|F|RIGHT|LEFT)
+            case "$FILTER_MODE" in
+                ALL)       FILTER_MODE="INSTALLED" ;;
+                INSTALLED) FILTER_MODE="UPDATES" ;;
+                UPDATES)   FILTER_MODE="ALL" ;;
+            esac
+            rebuild_filtered
+            SELECTED=0
+            SCROLL_OFFSET=0
+            STATUS_MSG="${C_CYAN}◈ Filter set to ${FILTER_MODE}.${RESET}"
             ;;
         a|A)
             [ "$AUTO_UPDATE" = "true" ] && AUTO_UPDATE="false" || AUTO_UPDATE="true"
             echo "AUTO_UPDATE=${AUTO_UPDATE}" > "$CONFIG_FILE"
-            STATUS_MSG="${C_INFO}Auto-Update set to ${AUTO_UPDATE}.${RESET}"
+            STATUS_MSG="${C_INFO}⚡ Auto-Update set to ${AUTO_UPDATE}.${RESET}"
             ;;
         r|R)
-            STATUS_MSG="${C_INFO}Refreshing registry...${RESET}"
-            draw_ui "$SELECTED"
-            refresh_catalog
-            STATUS_MSG="${C_OK}Catalog refreshed.${RESET}"
+            if refresh_catalog; then
+                STATUS_MSG="${C_OK}✓ Catalog refreshed (${#NAMES[@]} available).${RESET}"
+            fi
             ;;
         q|Q|ESC|QUIT)
             exit 0
