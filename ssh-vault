@@ -10,7 +10,7 @@ if [ "${MANAGE_SCRIPTS_ACTIVE:-0}" != "1" ]; then
     exit 1
 fi
 
-APP_VERSION="0.2.1"
+APP_VERSION="0.2.2"
 DRY_RUN=0
 SHOW_STATUS=0
 for arg in "$@"; do
@@ -46,6 +46,7 @@ PROFILE_CONF="$CONFIG_DIR/profile.conf"
 SAVED_PEERS_FILE="$CONFIG_DIR/saved_peers.db"
 KNOWN_HOSTS_FILE="$CONFIG_DIR/known_hosts"
 BLOCKED_IPS_FILE="$CONFIG_DIR/blocked_ips.conf"
+PGPASS_FILE="$CONFIG_DIR/pgpass"
 SECURITY_LOG="$DATA_DIR/security.log"
 REPORT_LOG="$DATA_DIR/incident_reports.log"
 EPOCH_FILE="$KEY_DIR/epoch"
@@ -56,8 +57,8 @@ TOTP_SECRET_FILE="$CONFIG_DIR/totp.secret"
 
 mkdir -p "$CONFIG_DIR" "$DATA_DIR" "$KEY_DIR" "$ARCHIVE_KEY_DIR" "$DOWNLOAD_DIR"
 chmod 700 "$CONFIG_DIR" "$DATA_DIR" "$KEY_DIR" "$ARCHIVE_KEY_DIR" 2>/dev/null || true
-touch "$KNOWN_HOSTS_FILE" "$BLOCKED_IPS_FILE" "$SECURITY_LOG" "$REPORT_LOG" "$SAVED_PEERS_FILE"
-chmod 600 "$KNOWN_HOSTS_FILE" "$BLOCKED_IPS_FILE" "$SECURITY_LOG" "$REPORT_LOG" "$SAVED_PEERS_FILE" 2>/dev/null || true
+touch "$KNOWN_HOSTS_FILE" "$BLOCKED_IPS_FILE" "$SECURITY_LOG" "$REPORT_LOG" "$SAVED_PEERS_FILE" "$PGPASS_FILE"
+chmod 600 "$KNOWN_HOSTS_FILE" "$BLOCKED_IPS_FILE" "$SECURITY_LOG" "$REPORT_LOG" "$SAVED_PEERS_FILE" "$PGPASS_FILE" 2>/dev/null || true
 
 # ==============================================================================
 # PROFILE & THEME ENGINE
@@ -69,6 +70,9 @@ APP_AVATAR="[◈]"
 APP_THEME="orangeos"
 APP_FONT_STYLE="nerd"
 APP_2FA_ENABLED="1"
+APP_REQUIRE_APPROVAL="0"
+PG_DB_USER="postgres"
+PG_DB_NAME="orangevault"
 PG_URL=""
 
 load_settings() {
@@ -85,8 +89,24 @@ APP_AVATAR="${APP_AVATAR//\"/}"
 APP_THEME="${APP_THEME//\"/}"
 APP_FONT_STYLE="${APP_FONT_STYLE//\"/}"
 APP_2FA_ENABLED="${APP_2FA_ENABLED//\"/}"
+APP_REQUIRE_APPROVAL="${APP_REQUIRE_APPROVAL//\"/}"
+PG_DB_USER="${PG_DB_USER//\"/}"
+PG_DB_NAME="${PG_DB_NAME//\"/}"
 EOF
     chmod 600 "$PROFILE_CONF" 2>/dev/null || true
+}
+
+save_pgpass_entry() {
+    local host="$1" port="$2" db="$3" user="$4" pass="$5"
+    [ -z "$pass" ] && return 0
+    local esc_pass="${pass//\\/\\\\}"
+    esc_pass="${esc_pass//:/\\:}"
+    local tmp
+    tmp=$(mktemp)
+    grep -vE "^${host}:${port}:${db}:${user}:" "$PGPASS_FILE" 2>/dev/null > "$tmp" || true
+    printf "%s:%s:%s:%s:%s\n" "$host" "$port" "$db" "$user" "$esc_pass" >> "$tmp"
+    mv -f "$tmp" "$PGPASS_FILE"
+    chmod 600 "$PGPASS_FILE" 2>/dev/null || true
 }
 
 RESET=$'\033[0m'
@@ -168,6 +188,8 @@ STATUS_MSG=""
 ACTIVE_TUNNEL_SOCK=""
 ACTIVE_TUNNEL_TARGET=""
 ACTIVE_TUNNEL_PORT=""
+ACTIVE_TUNNEL_SSH_PORT=""
+ACTIVE_TUNNEL_LABEL=""
 
 enter_tui() {
     if [ "$IN_ALT_SCREEN" -eq 0 ]; then
@@ -183,6 +205,14 @@ exit_tui() {
         tput rmcup 2>/dev/null || true
         IN_ALT_SCREEN=0
     fi
+}
+
+clear_tunnel_state() {
+    ACTIVE_TUNNEL_SOCK=""
+    ACTIVE_TUNNEL_TARGET=""
+    ACTIVE_TUNNEL_PORT=""
+    ACTIVE_TUNNEL_SSH_PORT=""
+    ACTIVE_TUNNEL_LABEL=""
 }
 
 cleanup_all() {
@@ -288,7 +318,7 @@ draw_box() {
 }
 
 # ==============================================================================
-# CRYPTO, KEY ROTATION & LOGGING
+# CRYPTO, KEY PAIRING, ROTATION & LOGGING
 # ==============================================================================
 detect_crypto_engine() {
     if command -v openssl >/dev/null 2>&1; then
@@ -345,7 +375,7 @@ ensure_triple_512_keys() {
 
 run_psql() {
     command -v psql >/dev/null 2>&1 || return 1
-    PGCONNECT_TIMEOUT=2 psql "$@"
+    PGCONNECT_TIMEOUT=2 PGPASSFILE="$PGPASS_FILE" psql "$@"
 }
 
 log_audit() {
@@ -362,6 +392,49 @@ log_security() {
     ts=$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null || echo "now")
     printf "[%s] [%s] %s\n" "$ts" "$level" "$msg" >> "$SECURITY_LOG" 2>/dev/null || true
     [ -n "${PG_URL:-}" ] && log_audit "$PG_URL" "$APP_USERNAME" "SEC_${level}" "$msg"
+}
+
+export_vault_bundle() {
+    ensure_triple_512_keys
+    local ep master chk
+    ep=$(get_key_epoch)
+    master=$(tr -d '\n' < "$MASTER_KEY_FILE")
+    chk=$(printf "%s|%s" "$ep" "$master" | sha512sum | awk '{print substr($1,1,16)}')
+    printf "VAULT512_BUNDLE|%s|%s|%s" "$ep" "$master" "$chk"
+}
+
+import_vault_bundle() {
+    local raw="$1"
+    raw="${raw// /}"
+    local magic ep master chk expected_chk
+    IFS='|' read -r magic ep master chk <<< "$raw"
+    if [ "$magic" != "VAULT512_BUNDLE" ] || ! [[ "$ep" =~ ^[0-9]+$ ]] || [ "${#master}" -ne 128 ]; then
+        echo -e "${C_ERR}✗ Invalid Vault 512 Pairing Bundle format.${RESET}"
+        return 1
+    fi
+    expected_chk=$(printf "%s|%s" "$ep" "$master" | sha512sum | awk '{print substr($1,1,16)}')
+    if [ "$chk" != "$expected_chk" ]; then
+        echo -e "${C_ERR}✗ Bundle checksum mismatch (corrupted or truncated).${RESET}"
+        return 1
+    fi
+    if [ "$DRY_RUN" -eq 1 ]; then
+        echo -e "${C_WARN}[DRY-RUN] Would import Host Vault Key Epoch #${ep} (${chk})${RESET}"
+        return 0
+    fi
+    if [ -f "$MASTER_KEY_FILE" ]; then
+        local cur_ep archive_sub
+        cur_ep=$(get_key_epoch)
+        archive_sub="$ARCHIVE_KEY_DIR/epoch_${cur_ep}"
+        mkdir -p "$archive_sub" && chmod 700 "$archive_sub"
+        cp -f "$MASTER_KEY_FILE" "$LAYER_A_KEY_FILE" "$LAYER_B_KEY_FILE" "$archive_sub/" 2>/dev/null || true
+    fi
+    echo "$ep" > "$EPOCH_FILE"
+    printf "%s\n" "$master" > "$MASTER_KEY_FILE"
+    derive_512_subkey "$master" "ORANGEOS-LAYER-A-EP${ep}" > "$LAYER_A_KEY_FILE"
+    derive_512_subkey "$master" "ORANGEOS-LAYER-B-EP${ep}" > "$LAYER_B_KEY_FILE"
+    chmod 600 "$EPOCH_FILE" "$MASTER_KEY_FILE" "$LAYER_A_KEY_FILE" "$LAYER_B_KEY_FILE"
+    log_security "PAIRING" "Imported Host Vault 512 Key Bundle Epoch #${ep} ($(get_master_fp))"
+    echo -e "${C_OK}✓ Host Vault Key Bundle Imported! Active Epoch #${ep} ($(get_master_fp))${RESET}"
 }
 
 scramble_all_keys() {
@@ -496,10 +569,11 @@ decrypt_triple_512() {
 }
 
 # ==============================================================================
-# SSH HARDENED OPTIONS & LIVE SECURITY TELEMETRY
+# SSH HARDENED OPTIONS, PAIRING & LIVE SECURITY TELEMETRY
 # ==============================================================================
 declare -a SSH_HARDENED_OPTS=()
 build_hardened_ssh_opts() {
+    local mode="${1:-ssh}"
     SSH_HARDENED_OPTS=(
         -o "Ciphers=chacha20-poly1305@openssh.com,aes256-gcm@openssh.com"
         -o "MACs=hmac-sha2-512-etm@openssh.com"
@@ -517,6 +591,173 @@ build_hardened_ssh_opts() {
         -o "ConnectTimeout=10"
     )
     [ -f "$KEY_DIR/id_ed25519" ] && SSH_HARDENED_OPTS+=(-i "$KEY_DIR/id_ed25519")
+    if [ -n "$ACTIVE_TUNNEL_SOCK" ] && [ -S "$ACTIVE_TUNNEL_SOCK" ]; then
+        SSH_HARDENED_OPTS+=(-o "ControlPath=$ACTIVE_TUNNEL_SOCK")
+    fi
+    if [ -n "$ACTIVE_TUNNEL_SSH_PORT" ] && [ "$ACTIVE_TUNNEL_SSH_PORT" != "22" ]; then
+        if [ "$mode" = "scp" ]; then
+            SSH_HARDENED_OPTS+=(-P "$ACTIVE_TUNNEL_SSH_PORT")
+        else
+            SSH_HARDENED_OPTS+=(-p "$ACTIVE_TUNNEL_SSH_PORT")
+        fi
+    fi
+}
+
+wizard_push_ssh_pubkey() {
+    ensure_triple_512_keys
+    echo -e "${C_PRIMARY}${BOLD}◈ CLIENT SSH PUBLIC KEY & HOST AUTHORIZATION${RESET}\n"
+    echo -e "${C_ACCENT}Your Client Ed25519 Public Key ($KEY_DIR/id_ed25519.pub):${RESET}"
+    if [ -f "$KEY_DIR/id_ed25519.pub" ]; then
+        echo -e "${C_WHITE}$(cat "$KEY_DIR/id_ed25519.pub")${RESET}\n"
+    else
+        echo -e "${C_ERR}✗ No public key found.${RESET}\n"
+        return 1
+    fi
+    local do_push
+    do_push=$(prompt_line "Push this key to a remote host now via ssh-copy-id? (y/n)" "y")
+    if [[ "$do_push" =~ ^[Yy]$ ]]; then
+        local target port
+        target=$(prompt_line "Remote Host (user@host)" "${ACTIVE_TUNNEL_TARGET:-}")
+        port=$(prompt_line "SSH Port" "${ACTIVE_TUNNEL_SSH_PORT:-22}")
+        if [ -n "$target" ]; then
+            if [ "$DRY_RUN" -eq 1 ]; then
+                echo -e "${C_WARN}[DRY-RUN] ssh-copy-id -i $KEY_DIR/id_ed25519.pub -p $port $target${RESET}"
+            elif command -v ssh-copy-id >/dev/null 2>&1; then
+                ssh-copy-id -i "$KEY_DIR/id_ed25519.pub" -o "UserKnownHostsFile=$KNOWN_HOSTS_FILE" -p "$port" "$target" && \
+                    log_security "KEYPUSH" "Pushed client Ed25519 key to ${target}:${port}"
+            else
+                local pub
+                pub=$(cat "$KEY_DIR/id_ed25519.pub")
+                ssh -o "UserKnownHostsFile=$KNOWN_HOSTS_FILE" -p "$port" "$target" \
+                    "mkdir -p ~/.ssh && chmod 700 ~/.ssh && grep -qxF '$pub' ~/.ssh/authorized_keys 2>/dev/null || echo '$pub' >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys" && \
+                    echo -e "${C_OK}✓ Public key appended to ${target}:~/.ssh/authorized_keys${RESET}"
+            fi
+        fi
+    fi
+}
+
+wizard_vault_pairing() {
+    echo -e "${C_PRIMARY}${BOLD}◈ VAULT 512 SYMMETRIC KEY PAIRING (HOST <-> CLIENT)${RESET}"
+    echo -e "${C_MUTED}Host and Client must share the same 512-bit key epoch to encrypt/decrypt .v512 files.${RESET}\n"
+    echo -e "[e] Export Host Vault Key Bundle (run on Host, copy to Client)"
+    echo -e "[i] Import Host Vault Key Bundle (run on Client, paste from Host)"
+    echo -e "[q] Back"
+    local ch
+    read -rsn1 ch </dev/tty
+    printf "\n"
+    case "$ch" in
+        e|E)
+            local bundle
+            bundle=$(export_vault_bundle)
+            echo -e "\n${C_ACCENT}Copy this single-line bundle to your Client device:${RESET}\n"
+            echo -e "${C_WHITE}${bundle}${RESET}\n"
+            if command -v termux-clipboard-set >/dev/null 2>&1; then
+                printf "%s" "$bundle" | termux-clipboard-set 2>/dev/null && echo -e "${C_OK}✓ Copied to Android clipboard.${RESET}"
+            elif command -v xclip >/dev/null 2>&1; then
+                printf "%s" "$bundle" | xclip -selection clipboard 2>/dev/null && echo -e "${C_OK}✓ Copied to X11 clipboard.${RESET}"
+            fi
+            ;;
+        i|I)
+            local pasted
+            pasted=$(prompt_line "Paste VAULT512_BUNDLE string")
+            [ -n "$pasted" ] && import_vault_bundle "$pasted"
+            ;;
+    esac
+}
+
+wizard_connect_host() {
+    echo -e "${C_PRIMARY}${BOLD}◈ CONNECT TO HOST (ENCRYPTED SSH + POSTGRES TUNNEL)${RESET}"
+    if [ -s "$SAVED_PEERS_FILE" ]; then
+        echo -e "\n${C_ACCENT}Saved Host Profiles (enter # to quick-connect, or type new user@host):${RESET}"
+        local idx=1
+        while IFS='|' read -r p_lbl p_tgt p_sport p_rport p_lport p_dbu p_dbn; do
+            [ -z "$p_lbl" ] && continue
+            if [ -z "$p_rport" ]; then
+                # Legacy 3-column entry fallback
+                printf "  %2d. %s (local port %s)\n" "$idx" "$p_lbl" "${p_tgt:-15432}"
+            else
+                printf "  %2d. %s%s%s -> %s (SSH:%s | DB:%s/%s -> 127.0.0.1:%s)\n" \
+                    "$idx" "$C_WHITE" "$p_lbl" "$RESET" "$p_tgt" "$p_sport" "$p_dbu" "$p_dbn" "$p_lport"
+            fi
+            ((idx++))
+        done < "$SAVED_PEERS_FILE"
+    fi
+
+    local entry label="" target="" ssh_port="22" rport="5432" lport="15432" db_user="$PG_DB_USER" db_name="$PG_DB_NAME" db_pass=""
+    entry=$(prompt_line "Saved Profile # or SSH Target (user@host[:port])")
+    [ -z "$entry" ] && return 1
+
+    if [[ "$entry" =~ ^[0-9]+$ ]] && [ -s "$SAVED_PEERS_FILE" ]; then
+        local peer_line
+        peer_line=$(sed -n "${entry}p" "$SAVED_PEERS_FILE")
+        [ -z "$peer_line" ] && { echo -e "${C_ERR}✗ Invalid profile #${entry}.${RESET}"; return 1; }
+        IFS='|' read -r label target ssh_port rport lport db_user db_name <<< "$peer_line"
+        if [ -z "$rport" ]; then
+            # Legacy entry upgrade
+            target="$label"
+            lport="${target:-15432}"
+            [[ "$target" == *:* ]] && { ssh_port="${target##*:}"; target="${target%:*}"; } || ssh_port="22"
+            rport="5432"; db_user="$PG_DB_USER"; db_name="$PG_DB_NAME"; label="$target"
+        fi
+    else
+        target="$entry"
+        if [[ "$target" == *:* ]]; then
+            ssh_port="${target##*:}"
+            target="${target%:*}"
+        else
+            ssh_port=$(prompt_line "SSH Port" "22")
+        fi
+        label=$(prompt_line "Profile Label" "$target")
+        rport=$(prompt_line "Remote Postgres Port" "5432")
+        lport=$(prompt_line "Local Tunnel Port" "15432")
+        db_user=$(prompt_line "Postgres DB User" "$PG_DB_USER")
+        db_name=$(prompt_line "Postgres DB Name" "$PG_DB_NAME")
+        db_pass=$(prompt_secret "Postgres Password (optional, saved to chmod 600 pgpass)")
+        [ -n "$db_pass" ] && save_pgpass_entry "127.0.0.1" "$lport" "$db_name" "$db_user" "$db_pass"
+    fi
+
+    PG_DB_USER="$db_user"
+    PG_DB_NAME="$db_name"
+    save_profile
+
+    ACTIVE_TUNNEL_SSH_PORT="$ssh_port"
+    build_hardened_ssh_opts "ssh"
+    local sock="$DATA_DIR/tunnel_${lport}.sock"
+
+    if [ "$DRY_RUN" -eq 1 ]; then
+        echo -e "${C_WARN}[DRY-RUN] ssh -M -S $sock -fNT ${SSH_HARDENED_OPTS[*]} -L ${lport}:127.0.0.1:${rport} ${target}${RESET}"
+        clear_tunnel_state
+        return 0
+    fi
+
+    rm -f "$sock"
+    if ssh -M -S "$sock" -fNT "${SSH_HARDENED_OPTS[@]}" -L "${lport}:127.0.0.1:${rport}" "$target"; then
+        ACTIVE_TUNNEL_SOCK="$sock"
+        ACTIVE_TUNNEL_TARGET="$target"
+        ACTIVE_TUNNEL_PORT="$lport"
+        ACTIVE_TUNNEL_SSH_PORT="$ssh_port"
+        ACTIVE_TUNNEL_LABEL="$label"
+
+        local rec="${label}|${target}|${ssh_port}|${rport}|${lport}|${db_user}|${db_name}"
+        if ! grep -qF "|${target}|${ssh_port}|${rport}|${lport}|" "$SAVED_PEERS_FILE" 2>/dev/null; then
+            echo "$rec" >> "$SAVED_PEERS_FILE"
+        fi
+        log_security "TUNNEL" "Connected encrypted tunnel to ${label} (${target}:${ssh_port}) on 127.0.0.1:${lport}"
+        echo -e "${C_OK}✓ Encrypted Tunnel Active: ${label} (${target}:${ssh_port})${RESET}"
+        echo -e "${C_OK}✓ Postgres Loopback Bridge: 127.0.0.1:${lport} -> ${db_user}@${db_name}${RESET}"
+        if command -v psql >/dev/null 2>&1; then
+            if run_psql "postgresql://${db_user}@127.0.0.1:${lport}/${db_name}" -tAc "SELECT 1;" >/dev/null 2>&1; then
+                echo -e "${C_OK}✓ Postgres Database Verified ONLINE!${RESET}"
+            else
+                echo -e "${C_WARN}! Tunnel is up, but Postgres did not respond yet (check remote DB/pgpass).${RESET}"
+            fi
+        fi
+    else
+        clear_tunnel_state
+        log_security "ALERT" "Failed SSH tunnel connection to ${target}:${ssh_port}"
+        echo -e "${C_ERR}✗ SSH Connection Failed.${RESET}"
+        echo -e "${C_MUTED}Tip: If this is your first time connecting, run 'Push Client SSH Public Key' first.${RESET}"
+    fi
 }
 
 init_postgres_schema() {
@@ -567,9 +808,7 @@ check_tunnel_alive() {
     if [ -n "$ACTIVE_TUNNEL_SOCK" ]; then
         if [ ! -S "$ACTIVE_TUNNEL_SOCK" ] || ! ssh -S "$ACTIVE_TUNNEL_SOCK" -O check "${ACTIVE_TUNNEL_TARGET:-dummy}" >/dev/null 2>&1; then
             rm -f "$ACTIVE_TUNNEL_SOCK" 2>/dev/null || true
-            ACTIVE_TUNNEL_SOCK=""
-            ACTIVE_TUNNEL_TARGET=""
-            ACTIVE_TUNNEL_PORT=""
+            clear_tunnel_state
         fi
     fi
 }
@@ -577,7 +816,7 @@ check_tunnel_alive() {
 get_active_pg_uri() {
     check_tunnel_alive
     if [ -n "$ACTIVE_TUNNEL_PORT" ]; then
-        echo "postgresql://${APP_USERNAME}@127.0.0.1:${ACTIVE_TUNNEL_PORT}/orangevault"
+        echo "postgresql://${PG_DB_USER}@127.0.0.1:${ACTIVE_TUNNEL_PORT}/${PG_DB_NAME}"
     elif [ -n "${PG_URL:-}" ]; then
         echo "$PG_URL"
     else
@@ -743,11 +982,12 @@ auth_gate() {
 dashboard_data_transfer() {
     local sel=0
     local -a items=(
-        "Connect / Open Encrypted SSH + Postgres Tunnel"
+        "Connect / Switch Host Profile (Encrypted SSH + DB Tunnel)"
+        "Push Client SSH Public Key to Host (First-Time Setup)"
+        "Pair Vault 512 Key Bundle (Host <-> Client Sync)"
         "Host & Publish File / Folder / Media (with .v512 Seal)"
         "Browse Hosted Catalog, Download & Auto-Decrypt"
         "Stream Hosted Media Directly Over SSH Pipe"
-        "Connection & Intruder Watch (Who's In / Uninvited Probes)"
         "Close Active SSH Data Tunnel"
     )
 
@@ -757,45 +997,47 @@ dashboard_data_transfer() {
         local pg_state alerts tun_label
         pg_state=$(check_postgres_status)
         alerts=$(count_intrusion_signals)
-        tun_label="${ACTIVE_TUNNEL_TARGET:-Disconnected}"
+        tun_label="${ACTIVE_TUNNEL_LABEL:-${ACTIVE_TUNNEL_TARGET:-Disconnected}}"
+        [ -n "$ACTIVE_TUNNEL_TARGET" ] && [ -n "$ACTIVE_TUNNEL_SSH_PORT" ] && [ "$ACTIVE_TUNNEL_SSH_PORT" != "22" ] && tun_label="${tun_label} (:${ACTIVE_TUNNEL_SSH_PORT})"
 
         draw_box 0 0 "$TERM_COLS" 4 "◈ DATA TRANSFER & POSTGRES HOSTING DESK" "$C_BORDER"
         tput cup 1 3
-        printf "Tunnel: %s%-24s%s │ Postgres: %s%-12s%s │ Uninvited Alerts: %s%s%s" \
-            "$C_ALT" "$tun_label" "$RESET" \
+        printf "Host: %s%-26s%s │ Postgres: %s%-12s%s │ Alerts: %s%s%s" \
+            "$C_ALT" "$(fit_text "$tun_label" 26)" "$RESET" \
             "$([ "$pg_state" = "ONLINE" ] && echo "$C_OK" || echo "$C_WARN")" "$pg_state" "$RESET" \
             "$([ "$alerts" -gt 0 ] && echo "$C_ERR" || echo "$C_OK")" "$alerts" "$RESET"
         tput cup 2 3
-        printf "Encryption: %sTriple-Layer 512 (Epoch #%s)%s │ Downloads: %s%s%s" \
-            "$C_PRIMARY" "$(get_key_epoch)" "$RESET" "$C_MUTED" "$DOWNLOAD_DIR" "$RESET"
+        printf "Encryption: %sTriple-Layer 512 (Epoch #%s)%s │ DB: %s%s/%s%s" \
+            "$C_PRIMARY" "$(get_key_epoch)" "$RESET" "$C_MUTED" "$PG_DB_USER" "$PG_DB_NAME" "$RESET"
 
         local mid_h=$((TERM_LINES - 7))
-        local left_w=$(( (TERM_COLS * 58) / 100 ))
+        local left_w=$(( (TERM_COLS * 60) / 100 ))
         local right_w=$((TERM_COLS - left_w - 1))
 
-        draw_box 4 0 "$left_w" "$mid_h" "TRANSFER OPERATIONS" "$C_BORDER"
-        local i row=6
+        draw_box 4 0 "$left_w" "$mid_h" "TRANSFER & PAIRING OPERATIONS" "$C_BORDER"
+        local step=2
+        [ $((mid_h - 2)) -lt $((${#items[@]} * 2)) ] && step=1
+        local i row=5
         for ((i = 0; i < ${#items[@]}; i++)); do
+            [ "$row" -ge $((4 + mid_h - 1)) ] && break
             tput cup "$row" 2
             if [ "$i" -eq "$sel" ]; then
                 printf "%s%s %s %s %s" "$BG_SEL" "$C_WHITE" "$GLYPH_ARROW" "$(fit_text "${items[$i]}" $((left_w - 7)))" "$RESET"
             else
                 printf " %s%s%s %s%s%s" "$C_PRIMARY" "$GLYPH_BULLET" "$RESET" "$C_TEXT" "$(fit_text "${items[$i]}" $((left_w - 7)))" "$RESET"
             fi
-            ((row += 2))
+            ((row += step))
         done
 
         draw_box 4 $((left_w + 1)) "$right_w" "$mid_h" "LIVE CONNECTION WATCH" "$C_ALT"
         local r_col=$((left_w + 3))
         local r_inner=$((right_w - 4))
         tput cup 6 "$r_col"
-        printf "%sAuthorized Peers:%s" "$C_ACCENT" "$RESET"
-        local est_count=0
-        if command -v ss >/dev/null 2>&1; then
-            est_count=$(ss -tn state established 2>/dev/null | grep -cE '(:22\b|:5432\b|:15432\b)' || true)
-        fi
+        printf "%sControlMaster Socket:%s" "$C_ACCENT" "$RESET"
         tput cup 7 "$r_col"
-        printf "Active SSH/DB Sockets: %s%s%s" "$C_OK" "${est_count:-0}" "$RESET"
+        printf "%s%s%s" "$([ -n "$ACTIVE_TUNNEL_SOCK" ] && echo "$C_OK" || echo "$C_MUTED")" \
+            "$(fit_text "${ACTIVE_TUNNEL_SOCK:+MULTIPLEXED ACTIVE}" "$r_inner")" "$RESET"
+        [ -z "$ACTIVE_TUNNEL_SOCK" ] && { tput cup 7 "$r_col"; printf "%sStandby (Not connected)%s" "$C_MUTED" "$RESET"; }
 
         tput cup 9 "$r_col"
         printf "%sPort & Intruder Guard:%s" "$C_ACCENT" "$RESET"
@@ -831,58 +1073,15 @@ dashboard_data_transfer() {
             ENTER)
                 exit_tui; clear
                 case "$sel" in
-                    0)
-                        echo -e "${C_PRIMARY}${BOLD}◈ OPEN ENCRYPTED SSH + POSTGRES TUNNEL${RESET}"
-                        if [ -s "$SAVED_PEERS_FILE" ]; then
-                            echo -e "\n${C_ACCENT}Saved Peers (enter # or new user@host):${RESET}"
-                            nl -w2 -s'. ' "$SAVED_PEERS_FILE" | head -n 8
-                        fi
-                        local target ssh_port="22" rport lport
-                        target=$(prompt_line "SSH Target (user@host or #)")
-                        if [[ "$target" =~ ^[0-9]+$ ]] && [ -s "$SAVED_PEERS_FILE" ]; then
-                            local peer_line
-                            peer_line=$(sed -n "${target}p" "$SAVED_PEERS_FILE")
-                            target="${peer_line%%|*}"
-                        fi
-                        if [ -n "$target" ]; then
-                            if [[ "$target" == *:* ]]; then
-                                ssh_port="${target##*:}"
-                                target="${target%:*}"
-                            else
-                                ssh_port=$(prompt_line "SSH Port" "22")
-                            fi
-                            rport=$(prompt_line "Remote Postgres Port" "5432")
-                            lport=$(prompt_line "Local Tunnel Port" "15432")
-                            build_hardened_ssh_opts
-                            [ "$ssh_port" != "22" ] && SSH_HARDENED_OPTS+=(-p "$ssh_port")
-                            local sock="$DATA_DIR/tunnel_${lport}.sock"
-                            if [ "$DRY_RUN" -eq 1 ]; then
-                                echo -e "${C_WARN}[DRY-RUN] ssh -M -S $sock -fNT ${SSH_HARDENED_OPTS[*]} -L ${lport}:127.0.0.1:${rport} ${target}${RESET}"
-                            else
-                                rm -f "$sock"
-                                if ssh -M -S "$sock" -fNT "${SSH_HARDENED_OPTS[@]}" -L "${lport}:127.0.0.1:${rport}" "$target"; then
-                                    ACTIVE_TUNNEL_SOCK="$sock"
-                                    ACTIVE_TUNNEL_TARGET="$target"
-                                    ACTIVE_TUNNEL_PORT="$lport"
-                                    if ! grep -qF "${target}|${lport}|" "$SAVED_PEERS_FILE" 2>/dev/null; then
-                                        echo "${target}|${lport}|$(date +%Y-%m-%d)" >> "$SAVED_PEERS_FILE"
-                                    fi
-                                    log_security "TUNNEL" "Connected encrypted tunnel to ${target} on 127.0.0.1:${lport}"
-                                    echo -e "${C_OK}✓ Tunnel active on 127.0.0.1:${lport}${RESET}"
-                                else
-                                    log_security "ALERT" "Failed SSH tunnel connection to ${target}"
-                                    echo -e "${C_ERR}✗ Tunnel failed. Verify host key & network.${RESET}"
-                                fi
-                            fi
-                        fi
-                        pause_screen
-                        ;;
-                    1)
+                    0) wizard_connect_host; pause_screen ;;
+                    1) wizard_push_ssh_pubkey; pause_screen ;;
+                    2) wizard_vault_pairing; pause_screen ;;
+                    3)
                         local uri
                         uri=$(get_active_pg_uri)
                         echo -e "${C_PRIMARY}${BOLD}◈ HOST & SEAL FILE / FOLDER / MEDIA${RESET}"
                         if [ -z "$uri" ]; then
-                            uri=$(prompt_line "Postgres URI" "postgresql://postgres@127.0.0.1:5432/orangevault")
+                            uri=$(prompt_line "Postgres URI" "postgresql://${PG_DB_USER}@127.0.0.1:5432/${PG_DB_NAME}")
                             PG_URL="$uri"
                             echo "PG_URL=\"$PG_URL\"" > "$HOST_CONF"
                             chmod 600 "$HOST_CONF"
@@ -933,24 +1132,24 @@ dashboard_data_transfer() {
                         fi
                         pause_screen
                         ;;
-                    2)
+                    4)
                         local uri
                         uri=$(get_active_pg_uri)
                         echo -e "${C_PRIMARY}${BOLD}◈ HOSTED CATALOG & SECURE DOWNLOAD${RESET}\n"
                         if [ -z "$uri" ] || ! command -v psql >/dev/null 2>&1; then
-                            echo -e "${C_WARN}Connect a tunnel or configure local Postgres first.${RESET}"
+                            echo -e "${C_WARN}Connect to a host first so the Postgres catalog is reachable.${RESET}"
                         else
                             run_psql "$uri" -c "SELECT id, owner, item_name, item_type, encrypted_512, key_epoch, size_bytes FROM hosted_items ORDER BY id DESC;" || true
                             local did
                             did=$(prompt_line "Enter Item ID to download (blank to cancel)")
                             if [[ "$did" =~ ^[0-9]+$ ]]; then
                                 if [ -z "$ACTIVE_TUNNEL_TARGET" ]; then
-                                    echo -e "${C_WARN}Active SSH tunnel required for SCP download (connect tunnel first).${RESET}"
+                                    echo -e "${C_WARN}Active SSH tunnel required for SCP download (connect to host first).${RESET}"
                                 else
                                     local rpath
                                     rpath=$(run_psql "$uri" -tAc "SELECT item_path FROM hosted_items WHERE id=${did};" 2>/dev/null || true)
                                     if [ -n "$rpath" ]; then
-                                        build_hardened_ssh_opts
+                                        build_hardened_ssh_opts "scp"
                                         local safe_name dest
                                         safe_name=$(basename -- "$rpath" | tr -cd 'A-Za-z0-9._-')
                                         [ -z "$safe_name" ] && safe_name="vault_item_${did}"
@@ -966,7 +1165,7 @@ dashboard_data_transfer() {
                                                         tar -xzf "$dec_out" -C "$DOWNLOAD_DIR" 2>/dev/null && echo -e "${C_OK}✓ Extracted archive to $DOWNLOAD_DIR${RESET}"
                                                     fi
                                                 else
-                                                    echo -e "${C_ERR}✗ Decryption failed (check key epoch or seal).${RESET}"
+                                                    echo -e "${C_ERR}✗ Decryption failed (import Host's Vault 512 Key Bundle first).${RESET}"
                                                 fi
                                             fi
                                         else
@@ -980,7 +1179,7 @@ dashboard_data_transfer() {
                         fi
                         pause_screen
                         ;;
-                    3)
+                    5)
                         local uri
                         uri=$(get_active_pg_uri)
                         echo -e "${C_PRIMARY}${BOLD}◈ STREAM MEDIA OVER ENCRYPTED SSH PIPE${RESET}\n"
@@ -997,7 +1196,7 @@ dashboard_data_transfer() {
                                 elif [ "$enc_flag" = "t" ] || [[ "$rpath" == *.v512 ]]; then
                                     echo -e "${C_WARN}Media is .v512 encrypted; use Catalog Download to decrypt before playback.${RESET}"
                                 else
-                                    build_hardened_ssh_opts
+                                    build_hardened_ssh_opts "ssh"
                                     local played=0
                                     for p in mpv ffplay vlc; do
                                         if command -v "$p" >/dev/null 2>&1; then
@@ -1015,27 +1214,12 @@ dashboard_data_transfer() {
                         fi
                         pause_screen
                         ;;
-                    4)
-                        echo -e "${C_ERR}${BOLD}◈ CONNECTION & INTRUDER WATCH (UNAUTHORIZED / UNINVITED CHECK)${RESET}\n"
-                        echo -e "${C_ACCENT}1. Active SSH / DB Connections:${RESET}"
-                        command -v ss >/dev/null 2>&1 && ss -tnp state established 2>/dev/null | grep -E '(:22\b|:5432\b|:15432\b|sshd|ssh)' || echo "  None"
-                        echo -e "\n${C_ACCENT}2. Uninvited Port / Listening Socket Audit:${RESET}"
-                        command -v ss >/dev/null 2>&1 && ss -tulnp 2>/dev/null | head -n 20 || true
-                        echo -e "\n${C_ACCENT}3. Failed / Malicious Auth Probes:${RESET}"
-                        if [ -r /var/log/auth.log ]; then
-                            grep -E 'Failed password|Invalid user|Did not receive identification' /var/log/auth.log | tail -n 10 || echo "  No probes found."
-                        else
-                            echo "  (System auth.log requires elevated privileges; showing Vault Security Log)"
-                            tail -n 10 "$SECURITY_LOG"
-                        fi
-                        pause_screen
-                        ;;
-                    5)
+                    6)
                         if [ -n "$ACTIVE_TUNNEL_SOCK" ]; then
                             ssh -S "$ACTIVE_TUNNEL_SOCK" -O exit "${ACTIVE_TUNNEL_TARGET:-dummy}" >/dev/null 2>&1 || true
                             rm -f "$ACTIVE_TUNNEL_SOCK"
                             log_security "TUNNEL" "Closed tunnel to ${ACTIVE_TUNNEL_TARGET}"
-                            ACTIVE_TUNNEL_SOCK=""; ACTIVE_TUNNEL_TARGET=""; ACTIVE_TUNNEL_PORT=""
+                            clear_tunnel_state
                             echo -e "${C_OK}✓ Data tunnel closed.${RESET}"
                         else
                             echo -e "${C_MUTED}No active tunnel to close.${RESET}"
@@ -1052,6 +1236,24 @@ dashboard_data_transfer() {
 # ==============================================================================
 # SUB-DASHBOARD 2: REMOTE CONTROL
 # ==============================================================================
+check_remote_approval() {
+    local mode="$1"
+    [ "$APP_REQUIRE_APPROVAL" != "1" ] && return 0
+    local uri
+    uri=$(get_active_pg_uri)
+    if [ -z "$uri" ] || ! command -v psql >/dev/null 2>&1; then
+        echo -e "${C_ERR}✗ Approval Gate is ON, but Postgres tunnel is offline.${RESET}"
+        return 1
+    fi
+    local ok
+    ok=$(run_psql "$uri" -tAc "SELECT count(*) FROM remote_requests WHERE requester='${APP_USERNAME//\'/\'\'}' AND session_mode='${mode//\'/\'\'}' AND status='approved';" 2>/dev/null || echo "0")
+    if [ "${ok:-0}" -lt 1 ]; then
+        echo -e "${C_WARN}✗ Host approval required for mode '${mode}'. Submit a request first (Option 3).${RESET}"
+        return 1
+    fi
+    return 0
+}
+
 dashboard_remote_control() {
     local sel=0
     local -a items=(
@@ -1071,11 +1273,13 @@ dashboard_remote_control() {
 
         draw_box 0 0 "$TERM_COLS" 4 "◈ REMOTE TERMINAL CONTROL DESK" "$C_BORDER"
         tput cup 1 3
-        printf "Target Node: %s%-22s%s │ Cipher: %sChaCha20-Poly1305 / AES-256-GCM%s" \
-            "$C_ALT" "${ACTIVE_TUNNEL_TARGET:-Prompt on Launch}" "$RESET" "$C_OK" "$RESET"
+        printf "Target Node: %s%-22s%s │ Approval Gate: %s%-10s%s" \
+            "$C_ALT" "${ACTIVE_TUNNEL_TARGET:-Prompt on Launch}" "$RESET" \
+            "$([ "$APP_REQUIRE_APPROVAL" = "1" ] && echo "$C_WARN" || echo "$C_OK")" \
+            "$([ "$APP_REQUIRE_APPROVAL" = "1" ] && echo "ENFORCED" || echo "DIRECT")" "$RESET"
         tput cup 2 3
-        printf "Agent Lock: %sForwardAgent=no%s │ HostKey: %sStrict%s │ Intrusion Alerts: %s%s%s" \
-            "$C_PRIMARY" "$RESET" "$C_PRIMARY" "$RESET" \
+        printf "Agent Lock: %sForwardAgent=no%s │ Socket: %s%s%s │ Alerts: %s%s%s" \
+            "$C_PRIMARY" "$RESET" "$C_ALT" "$([ -n "$ACTIVE_TUNNEL_SOCK" ] && echo "Multiplexed" || echo "Direct")" "$RESET" \
             "$([ "$alerts" -gt 0 ] && echo "$C_ERR" || echo "$C_OK")" "$alerts" "$RESET"
 
         local mid_h=$((TERM_LINES - 7))
@@ -1106,32 +1310,36 @@ dashboard_remote_control() {
             b|B|ESC|q|Q) return ;;
             ENTER)
                 exit_tui; clear
-                build_hardened_ssh_opts
+                build_hardened_ssh_opts "ssh"
                 case "$sel" in
                     0)
-                        local target="${ACTIVE_TUNNEL_TARGET}"
-                        [ -z "$target" ] && target=$(prompt_line "Remote SSH target (user@host)")
-                        if [ -n "$target" ]; then
-                            log_security "REMOTE" "Opening interactive hardened shell -> $target"
-                            if [ "$DRY_RUN" -eq 1 ]; then
-                                echo -e "${C_WARN}[DRY-RUN] ssh ${SSH_HARDENED_OPTS[*]} $target${RESET}"
-                            else
-                                ssh "${SSH_HARDENED_OPTS[@]}" "$target"
+                        if check_remote_approval "shell"; then
+                            local target="${ACTIVE_TUNNEL_TARGET}"
+                            [ -z "$target" ] && target=$(prompt_line "Remote SSH target (user@host)")
+                            if [ -n "$target" ]; then
+                                log_security "REMOTE" "Opening interactive hardened shell -> $target"
+                                if [ "$DRY_RUN" -eq 1 ]; then
+                                    echo -e "${C_WARN}[DRY-RUN] ssh ${SSH_HARDENED_OPTS[*]} $target${RESET}"
+                                else
+                                    ssh "${SSH_HARDENED_OPTS[@]}" "$target"
+                                fi
                             fi
                         fi
                         pause_screen
                         ;;
                     1)
-                        local target="${ACTIVE_TUNNEL_TARGET}"
-                        [ -z "$target" ] && target=$(prompt_line "Remote SSH target (user@host)")
-                        local sess
-                        sess=$(prompt_line "tmux session name" "orangevault")
-                        if [ -n "$target" ]; then
-                            log_security "REMOTE" "Attaching tmux '$sess' on $target"
-                            if [ "$DRY_RUN" -eq 1 ]; then
-                                echo -e "${C_WARN}[DRY-RUN] ssh -t ${SSH_HARDENED_OPTS[*]} $target 'tmux new -As $sess'${RESET}"
-                            else
-                                ssh -t "${SSH_HARDENED_OPTS[@]}" "$target" "tmux new -As '${sess//\'/}'"
+                        if check_remote_approval "tmux"; then
+                            local target="${ACTIVE_TUNNEL_TARGET}"
+                            [ -z "$target" ] && target=$(prompt_line "Remote SSH target (user@host)")
+                            local sess
+                            sess=$(prompt_line "tmux session name" "orangevault")
+                            if [ -n "$target" ]; then
+                                log_security "REMOTE" "Attaching tmux '$sess' on $target"
+                                if [ "$DRY_RUN" -eq 1 ]; then
+                                    echo -e "${C_WARN}[DRY-RUN] ssh -t ${SSH_HARDENED_OPTS[*]} $target 'tmux new -As $sess'${RESET}"
+                                else
+                                    ssh -t "${SSH_HARDENED_OPTS[@]}" "$target" "tmux new -As '${sess//\'/}'"
+                                fi
                             fi
                         fi
                         pause_screen
@@ -1176,13 +1384,15 @@ dashboard_remote_control() {
                         pause_screen
                         ;;
                     4)
-                        local target="${ACTIVE_TUNNEL_TARGET}"
-                        [ -z "$target" ] && target=$(prompt_line "Remote SSH target (user@host)")
-                        local rcmd
-                        rcmd=$(prompt_line "Single command to execute remotely")
-                        if [ -n "$target" ] && [ -n "$rcmd" ]; then
-                            log_security "REMOTE_CMD" "Target=$target Cmd=$rcmd"
-                            [ "$DRY_RUN" -eq 0 ] && ssh "${SSH_HARDENED_OPTS[@]}" "$target" "$rcmd"
+                        if check_remote_approval "command"; then
+                            local target="${ACTIVE_TUNNEL_TARGET}"
+                            [ -z "$target" ] && target=$(prompt_line "Remote SSH target (user@host)")
+                            local rcmd
+                            rcmd=$(prompt_line "Single command to execute remotely")
+                            if [ -n "$target" ] && [ -n "$rcmd" ]; then
+                                log_security "REMOTE_CMD" "Target=$target Cmd=$rcmd"
+                                [ "$DRY_RUN" -eq 0 ] && ssh "${SSH_HARDENED_OPTS[@]}" "$target" "$rcmd"
+                            fi
                         fi
                         pause_screen
                         ;;
@@ -1194,7 +1404,7 @@ dashboard_remote_control() {
                             rm -f "$s"
                         done
                         shopt -u nullglob
-                        ACTIVE_TUNNEL_SOCK=""; ACTIVE_TUNNEL_TARGET=""; ACTIVE_TUNNEL_PORT=""
+                        clear_tunnel_state
                         log_security "LOCKDOWN" "Revoked all active remote control tunnels"
                         echo -e "${C_OK}✓ All remote control channels terminated.${RESET}"
                         pause_screen
@@ -1213,13 +1423,13 @@ dashboard_security() {
     local sel=0
     local -a items=(
         "Live Connection & Port Inspector (Open / Close Ports & Tunnels)"
-        "Saved Authorized Connections & Known Hosts Manager"
+        "Saved Host Profiles, SSH Public Key Push & Known Hosts"
         "Live Network Traffic & Socket Bandwidth Gauge (RX / TX)"
         "Postgres Database Health, Interface Bind & Session Monitor"
         "Remote Device Telemetry (CPU, RAM, Load & Uptime via SSH)"
+        "Pair Vault 512 Key Bundle (Export Host / Import Client)"
         "Scramble Keys (Triple-Layer 512 Epoch Rotation)"
-        "Force New Key Signing (Regenerate Ed25519 Host/Client Key)"
-        "Ban / Block / Report Malicious IP & Incident Log"
+        "Force New Key Signing & Ban / Block / Report Malicious IP"
     )
 
     while true; do
@@ -1281,7 +1491,7 @@ dashboard_security() {
                             shopt -s nullglob
                             for s in "$DATA_DIR"/tunnel_*.sock; do ssh -S "$s" -O exit dummy >/dev/null 2>&1 || true; rm -f "$s"; done
                             shopt -u nullglob
-                            ACTIVE_TUNNEL_SOCK=""; ACTIVE_TUNNEL_TARGET=""; ACTIVE_TUNNEL_PORT=""
+                            clear_tunnel_state
                             echo -e "\n${C_OK}✓ All vault tunnels closed.${RESET}"
                         elif [[ "$c" =~ ^[Kk]$ ]]; then
                             local kpid
@@ -1291,25 +1501,23 @@ dashboard_security() {
                         pause_screen
                         ;;
                     1)
-                        echo -e "${C_ALT}${BOLD}◈ SAVED AUTHORIZED CONNECTIONS & KNOWN HOSTS${RESET}\n"
-                        echo -e "${C_ACCENT}Saved Peers:${RESET}"
-                        [ -s "$SAVED_PEERS_FILE" ] && nl -w2 -s'. ' "$SAVED_PEERS_FILE" || echo "  (No saved peers yet)"
+                        echo -e "${C_ALT}${BOLD}◈ SAVED HOST PROFILES, SSH PUBKEY & KNOWN HOSTS${RESET}\n"
+                        echo -e "${C_ACCENT}Saved Host Profiles:${RESET}"
+                        [ -s "$SAVED_PEERS_FILE" ] && nl -w2 -s'. ' "$SAVED_PEERS_FILE" || echo "  (No saved profiles yet)"
                         echo -e "\n${C_ACCENT}Pinned Host Keys ($KNOWN_HOSTS_FILE):${RESET}"
                         [ -s "$KNOWN_HOSTS_FILE" ] && awk '{print "  " $1 " (" $2 ")"}' "$KNOWN_HOSTS_FILE" || echo "  (None pinned)"
-                        echo -e "\n[a] Add authorized peer  [r] Remove peer line #  [q] Back"
+                        echo -e "\n[p] Push/View Client SSH Public Key  [r] Remove saved profile #  [q] Back"
                         local c
                         read -rsn1 c </dev/tty
-                        if [[ "$c" =~ ^[Aa]$ ]]; then
-                            local np nport
-                            np=$(prompt_line "Peer target (user@host)")
-                            nport=$(prompt_line "Tunnel port" "15432")
-                            [ -n "$np" ] && echo "${np}|${nport}|$(date +%Y-%m-%d)" >> "$SAVED_PEERS_FILE"
+                        printf "\n"
+                        if [[ "$c" =~ ^[Pp]$ ]]; then
+                            wizard_push_ssh_pubkey
                         elif [[ "$c" =~ ^[Rr]$ ]]; then
                             local ln
                             ln=$(prompt_line "Line number to remove")
                             if [[ "$ln" =~ ^[0-9]+$ ]] && [ "$ln" -ge 1 ]; then
                                 sed -i "${ln}d" "$SAVED_PEERS_FILE" 2>/dev/null || true
-                                echo -e "${C_OK}✓ Removed peer #$ln.${RESET}"
+                                echo -e "${C_OK}✓ Removed profile #$ln.${RESET}"
                             else
                                 echo -e "${C_ERR}✗ Invalid line number.${RESET}"
                             fi
@@ -1368,28 +1576,26 @@ dashboard_security() {
                             uptime
                             free -h 2>/dev/null || cat /proc/meminfo | head -n 5
                         else
-                            build_hardened_ssh_opts
+                            build_hardened_ssh_opts "ssh"
                             echo -e "${C_ACCENT}Remote Node ($target):${RESET}"
                             ssh "${SSH_HARDENED_OPTS[@]}" "$target" "hostname; uptime; free -h 2>/dev/null || head -n 5 /proc/meminfo; df -h / | tail -n 1"
                         fi
                         pause_screen
                         ;;
-                    5)
+                    5) wizard_vault_pairing; pause_screen ;;
+                    6)
                         echo -e "${C_PRIMARY}${BOLD}⚡ SCRAMBLE KEYS (TRIPLE-LAYER 512 EPOCH ROTATION)${RESET}\n"
                         scramble_all_keys
                         pause_screen
                         ;;
-                    6)
-                        echo -e "${C_PRIMARY}${BOLD}⚡ FORCE NEW ED25519 KEY SIGNING${RESET}\n"
-                        force_resign_ssh_key
-                        pause_screen
-                        ;;
                     7)
-                        echo -e "${C_ERR}${BOLD}◈ BAN / BLOCK / REPORT MALICIOUS IP${RESET}\n"
-                        echo -e "[b] Ban & Block IP   [r] File Incident Report   [l] View Security & Incident Logs"
+                        echo -e "${C_ERR}${BOLD}◈ KEY RE-SIGNING & INTRUDER RESPONSE${RESET}\n"
+                        echo -e "[s] Force New Ed25519 Key Signing   [b] Ban & Block IP   [r] File Incident Report   [l] View Logs"
                         local ch
                         read -rsn1 ch </dev/tty
+                        printf "\n"
                         case "$ch" in
+                            s|S) force_resign_ssh_key ;;
                             b|B)
                                 local bip
                                 bip=$(prompt_line "IP address to BAN & BLOCK")
@@ -1441,11 +1647,12 @@ dashboard_settings() {
     local -a items=(
         "Color Scheme Theme (OrangeOS / Cyan / Matrix / Crimson)"
         "Font & Glyph Mode (Nerd Unicode / Clean ASCII)"
-        "Edit Username"
-        "Edit Device Name"
+        "Edit Username & Device Name"
         "Edit User Profile (Bio & Avatar Badge/Path)"
         "Toggle Startup TOTP 2FA Gate"
-        "Configure Default Postgres URI"
+        "Toggle Remote Control Host Approval Gate"
+        "Configure Tunnel Postgres Role, Database & Password"
+        "Configure Default Local Postgres URI"
     )
 
     while true; do
@@ -1459,10 +1666,11 @@ dashboard_settings() {
         tput cup 2 3
         printf "%sBio:%s %s%s%s" "$C_MUTED" "$RESET" "$C_TEXT" "$(fit_text "$APP_BIO" $((TERM_COLS - 12)))" "$RESET"
         tput cup 3 3
-        printf "%sTheme:%s %-10s │ %sGlyphs:%s %-8s │ %s2FA Gate:%s %s" \
+        printf "%sTheme:%s %-9s │ %sDB:%s %s/%s │ %s2FA:%s %s │ %sGate:%s %s" \
             "$C_MUTED" "$RESET" "$APP_THEME" \
-            "$C_MUTED" "$RESET" "$APP_FONT_STYLE" \
-            "$C_MUTED" "$RESET" "$([ "$APP_2FA_ENABLED" = "1" ] && echo "${C_OK}ON${RESET}" || echo "${C_WARN}OFF${RESET}")"
+            "$C_MUTED" "$RESET" "$PG_DB_USER" "$PG_DB_NAME" \
+            "$C_MUTED" "$RESET" "$([ "$APP_2FA_ENABLED" = "1" ] && echo "${C_OK}ON${RESET}" || echo "${C_WARN}OFF${RESET}")" \
+            "$C_MUTED" "$RESET" "$([ "$APP_REQUIRE_APPROVAL" = "1" ] && echo "${C_WARN}ON${RESET}" || echo "${C_OK}OFF${RESET}")"
 
         local mid_h=$((TERM_LINES - 8))
         draw_box 5 0 "$TERM_COLS" "$mid_h" "CUSTOMIZATION & PREFERENCES" "$C_BORDER"
@@ -1515,18 +1723,12 @@ dashboard_settings() {
                     2)
                         exit_tui
                         APP_USERNAME=$(prompt_line "New Username" "$APP_USERNAME")
-                        save_profile
-                        enter_tui
-                        STATUS_MSG="${C_OK}✓ Username updated.${RESET}"
-                        ;;
-                    3)
-                        exit_tui
                         APP_DEVICE=$(prompt_line "New Device Name" "$APP_DEVICE")
                         save_profile
                         enter_tui
-                        STATUS_MSG="${C_OK}✓ Device name updated.${RESET}"
+                        STATUS_MSG="${C_OK}✓ Operator identity updated.${RESET}"
                         ;;
-                    4)
+                    3)
                         exit_tui
                         APP_BIO=$(prompt_line "Operator Bio" "$APP_BIO")
                         APP_AVATAR=$(prompt_line "Avatar Badge or Image Path" "$APP_AVATAR")
@@ -1534,14 +1736,30 @@ dashboard_settings() {
                         enter_tui
                         STATUS_MSG="${C_OK}✓ Profile updated.${RESET}"
                         ;;
-                    5)
+                    4)
                         [ "$APP_2FA_ENABLED" = "1" ] && APP_2FA_ENABLED="0" || APP_2FA_ENABLED="1"
                         save_profile
                         STATUS_MSG="${C_OK}✓ Startup 2FA Gate toggled.${RESET}"
                         ;;
+                    5)
+                        [ "$APP_REQUIRE_APPROVAL" = "1" ] && APP_REQUIRE_APPROVAL="0" || APP_REQUIRE_APPROVAL="1"
+                        save_profile
+                        STATUS_MSG="${C_OK}✓ Remote Control Approval Gate toggled.${RESET}"
+                        ;;
                     6)
                         exit_tui
-                        PG_URL=$(prompt_line "Default Postgres URI" "${PG_URL:-postgresql://postgres@127.0.0.1:5432/orangevault}")
+                        PG_DB_USER=$(prompt_line "Postgres DB Role/User" "$PG_DB_USER")
+                        PG_DB_NAME=$(prompt_line "Postgres DB Name" "$PG_DB_NAME")
+                        local ppass
+                        ppass=$(prompt_secret "Postgres Password for 127.0.0.1 (blank to skip)")
+                        [ -n "$ppass" ] && save_pgpass_entry "127.0.0.1" "*" "$PG_DB_NAME" "$PG_DB_USER" "$ppass"
+                        save_profile
+                        enter_tui
+                        STATUS_MSG="${C_OK}✓ Tunnel DB target set to ${PG_DB_USER}@${PG_DB_NAME}.${RESET}"
+                        ;;
+                    7)
+                        exit_tui
+                        PG_URL=$(prompt_line "Default Local Postgres URI" "${PG_URL:-postgresql://${PG_DB_USER}@127.0.0.1:5432/${PG_DB_NAME}}")
                         echo "PG_URL=\"$PG_URL\"" > "$HOST_CONF"
                         chmod 600 "$HOST_CONF"
                         enter_tui
@@ -1566,7 +1784,8 @@ draw_main_dashboard() {
     fp=$(get_master_fp)
     pg_state=$(check_postgres_status)
     alerts=$(count_intrusion_signals)
-    tun_stat="${ACTIVE_TUNNEL_TARGET:-STANDBY}"
+    tun_stat="${ACTIVE_TUNNEL_LABEL:-${ACTIVE_TUNNEL_TARGET:-STANDBY [Press c to Connect]}}"
+    [ -n "$ACTIVE_TUNNEL_TARGET" ] && [ -n "$ACTIVE_TUNNEL_SSH_PORT" ] && [ "$ACTIVE_TUNNEL_SSH_PORT" != "22" ] && tun_stat="${tun_stat}:${ACTIVE_TUNNEL_SSH_PORT}"
 
     # Top Hero Profile & Telemetry Bar
     tput cup 0 0
@@ -1580,9 +1799,9 @@ draw_main_dashboard() {
     printf "%s%s✦ SSH-VAULT CLIENT DASHBOARD%s   %s%s %s@%s%s" \
         "$BG_HERO" "$C_PRIMARY" "$RESET$BG_HERO" "$C_WHITE" "$APP_AVATAR" "$APP_USERNAME" "$APP_DEVICE" "$RESET"
     tput cup 1 2
-    printf "%s%s512-Vault Epoch #%s (%s)%s  │  %sTunnel:%s %s%s%s  │  %sPostgres:%s %s%s%s" \
+    printf "%s%s512-Vault Epoch #%s (%s)%s  │  %sHost:%s %s%s%s  │  %sDB:%s %s%s%s" \
         "$BG_HERO" "$C_ACCENT" "$ep" "$fp" "$C_MUTED" \
-        "$C_MUTED" "$RESET$BG_HERO" "$C_ALT" "$tun_stat" "$C_MUTED" \
+        "$C_MUTED" "$RESET$BG_HERO" "$([ -n "$ACTIVE_TUNNEL_TARGET" ] && echo "$C_OK" || echo "$C_ALT")" "$(fit_text "$tun_stat" 28)" "$C_MUTED" \
         "$C_MUTED" "$RESET$BG_HERO" "$([ "$pg_state" = "ONLINE" ] && echo "$C_OK" || echo "$C_WARN")" "$pg_state" "$RESET"
     tput cup 2 2
     printf "%s%sBio:%s %s%s%s  │  %sSecurity Alerts:%s %s%s%s" \
@@ -1604,14 +1823,14 @@ draw_main_dashboard() {
     if [ "$sel" -eq 0 ]; then
         printf "%s%s %s %s" "$BG_SEL" "$C_WHITE" "$GLYPH_ARROW" "$(fit_text "OPEN DATA & HOSTING DESK" $((card_inner - 2)))" "$RESET"
     else
-        printf "%s%s %s%s" "$C_PRIMARY" "$GLYPH_BULLET" "$(fit_text "Host / Download / Stream Files" $((card_inner - 2)))" "$RESET"
+        printf "%s%s %s%s" "$C_PRIMARY" "$GLYPH_BULLET" "$(fit_text "Connect / Host / Download / Stream" $((card_inner - 2)))" "$RESET"
     fi
     tput cup 8 2
     printf "%s%s%s" "$C_TEXT" "$(fit_text "• Triple-Layer .v512 Encryption" "$card_inner")" "$RESET"
     tput cup 9 2
     printf "%s%s%s" "$C_TEXT" "$(fit_text "• Postgres Catalog over SSH Tunnel" "$card_inner")" "$RESET"
     tput cup 10 2
-    printf "%s%s%s" "$C_ALT" "$(fit_text "• Live Intruder & Port Watch" "$card_inner")" "$RESET"
+    printf "%s%s%s" "$C_ALT" "$(fit_text "• Push SSH Key & Pair 512 Bundle" "$card_inner")" "$RESET"
 
     draw_box 4 "$right_x" "$col_w" "$main_h" "[2] REMOTE CONTROL" "$c1"
     tput cup 6 $((right_x + 2))
@@ -1621,7 +1840,7 @@ draw_main_dashboard() {
         printf "%s%s %s%s" "$C_PRIMARY" "$GLYPH_BULLET" "$(fit_text "Encrypted Remote Shell & tmux" $((card_inner - 2)))" "$RESET"
     fi
     tput cup 8 $((right_x + 2))
-    printf "%s%s%s" "$C_TEXT" "$(fit_text "• Hardened Ed25519 + ChaCha20 SSH" "$card_inner")" "$RESET"
+    printf "%s%s%s" "$C_TEXT" "$(fit_text "• Multiplexed ChaCha20 + Ed25519" "$card_inner")" "$RESET"
     tput cup 9 $((right_x + 2))
     printf "%s%s%s" "$C_TEXT" "$(fit_text "• Host Approval Gate & Queue" "$card_inner")" "$RESET"
     tput cup 10 $((right_x + 2))
@@ -1658,13 +1877,13 @@ draw_main_dashboard() {
     tput cup $((sys_top + 4)) $((right_x + 2))
     printf "%s%s%s" "$C_TEXT" "$(fit_text "• Theme: $APP_THEME | Glyphs: $APP_FONT_STYLE" "$card_inner")" "$RESET"
     tput cup $((sys_top + 5)) $((right_x + 2))
-    printf "%s%s%s" "$C_TEXT" "$(fit_text "• User: $APP_USERNAME | Node: $APP_DEVICE" "$card_inner")" "$RESET"
+    printf "%s%s%s" "$C_TEXT" "$(fit_text "• User: $APP_USERNAME | DB: $PG_DB_USER" "$card_inner")" "$RESET"
     tput cup $((sys_top + 6)) $((right_x + 2))
-    printf "%s%s%s" "$C_MUTED" "$(fit_text "• 2FA Gate: $([ "$APP_2FA_ENABLED" = "1" ] && echo "ON" || echo "OFF") | v${APP_VERSION}" "$card_inner")" "$RESET"
+    printf "%s%s%s" "$C_MUTED" "$(fit_text "• 2FA: $([ "$APP_2FA_ENABLED" = "1" ] && echo "ON" || echo "OFF") | Gate: $([ "$APP_REQUIRE_APPROVAL" = "1" ] && echo "ON" || echo "OFF") | v${APP_VERSION}" "$card_inner")" "$RESET"
 
     tput cup $((TERM_LINES - 2)) 1
-    printf "%s ←/→/↑/↓ %s Move  %s 1-4 / Enter %s Open Desk  %s q %s Lock & Quit" \
-        "$BG_KEY" "$RESET" "$BG_KEY" "$RESET" "$BG_KEY" "$RESET"
+    printf "%s c %s Connect  %s p %s Push Key  %s k %s Pair 512  %s 1-4 %s Desk  %s q %s Lock" \
+        "$BG_KEY" "$RESET" "$BG_KEY" "$RESET" "$BG_KEY" "$RESET" "$BG_KEY" "$RESET" "$BG_KEY" "$RESET"
     tput cup $((TERM_LINES - 1)) 1
     printf "%s" "$(fit_text "$STATUS_MSG" $((TERM_COLS - 2)))"
     STATUS_MSG=""
@@ -1680,12 +1899,12 @@ if [ "$SHOW_STATUS" -eq 1 ]; then
     echo "Key Epoch:  #$(get_key_epoch) ($(get_master_fp))"
     echo "SSH Key FP: $(get_ssh_fp)"
     echo "Crypto:     $(detect_crypto_engine)"
-    echo "Postgres:   $(check_postgres_status)"
+    echo "Postgres:   $(check_postgres_status) (${PG_DB_USER}/${PG_DB_NAME})"
     echo "Alerts:     $(count_intrusion_signals)"
     exit 0
 fi
 
-STATUS_MSG="${C_ALT}✦ Authenticated. Welcome back, ${APP_USERNAME}.${RESET}"
+STATUS_MSG="${C_ALT}✦ Authenticated. Press [c] to Connect Host, [p] Push SSH Key, or [k] Pair 512.${RESET}"
 auth_gate
 
 SELECTED=0
@@ -1697,6 +1916,9 @@ while true; do
         RIGHT|l|L) SELECTED=$(( (SELECTED % 2 == 0) ? SELECTED + 1 : SELECTED - 1 )) ;;
         UP|k|K)    SELECTED=$(( (SELECTED - 2 + 4) % 4 )) ;;
         DOWN|j|J)  SELECTED=$(( (SELECTED + 2) % 4 )) ;;
+        c|C) exit_tui; clear; wizard_connect_host; pause_screen; enter_tui ;;
+        p|P) exit_tui; clear; wizard_push_ssh_pubkey; pause_screen; enter_tui ;;
+        k|K) exit_tui; clear; wizard_vault_pairing; pause_screen; enter_tui ;;
         1) SELECTED=0; dashboard_data_transfer ;;
         2) SELECTED=1; dashboard_remote_control ;;
         3) SELECTED=2; dashboard_security ;;
