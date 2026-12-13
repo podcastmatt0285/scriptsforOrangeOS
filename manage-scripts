@@ -7,6 +7,8 @@ GITHUB_REPO="podcastmatt0285/scriptsforOrangeOS"
 LIB_DIR="${PREFIX:-/usr}/lib/scriptsfororangeos"
 SCRIPT_DIR="/usr/local/bin"
 USER_BIN_DIR="$HOME/.local/bin"
+STORE_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/manage-scripts/store"
+STORE_CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/manage-scripts/store.conf"
 DRAFT_DIR="$HOME/.incomplete_scripts"
 SELF_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 SKIP_UPDATE_CHECK=0
@@ -128,7 +130,7 @@ get_live_scripts() {
         local pkg_scan_dir="$LIB_DIR"
         [ ! -d "$pkg_scan_dir" ] && pkg_scan_dir="$SELF_DIR"
 
-        grep -l "CUSTOM_SCRIPT" "$USER_BIN_DIR"/* "$SCRIPT_DIR"/* "$pkg_scan_dir"/* 2>/dev/null | while read -r file; do
+        grep -l "CUSTOM_SCRIPT" "$USER_BIN_DIR"/* "$SCRIPT_DIR"/* "$pkg_scan_dir"/* "$STORE_DIR"/* 2>/dev/null | while read -r file; do
             local name
             name=$(basename "$file")
             if [ -x "$file" ] && [ "$name" != "manage-scripts" ] && [ "$name" != "build-deb.sh" ]; then
@@ -142,6 +144,8 @@ resolve_live_path() {
     local name="$1"
     if [ -x "$USER_BIN_DIR/$name" ]; then
         echo "$USER_BIN_DIR/$name"
+    elif [ -x "$STORE_DIR/$name" ]; then
+        echo "$STORE_DIR/$name"
     elif [ -x "$SCRIPT_DIR/$name" ]; then
         echo "$SCRIPT_DIR/$name"
     elif [ -x "$LIB_DIR/$name" ]; then
@@ -210,6 +214,9 @@ exec_managed_script() {
     shift
     leave_tui
     clear
+    if [[ "$full_path" == "$STORE_DIR/"* ]]; then
+        check_store_updates "$(basename "$full_path")"
+    fi
     MANAGE_SCRIPTS_ACTIVE=1 "$full_path" "$@"
     echo -e "\n${C_MUTED}Execution finished. Press Enter to return...${RESET}"
     read -r
@@ -1007,7 +1014,170 @@ check_for_updates() {
 # ==============================================================================
 # MAIN EVENT LOOP
 # ==============================================================================
+check_store_updates() {
+    [ "$SKIP_UPDATE_CHECK" -eq 1 ] && return 0
+    local target_script="${1:-}"
+    local versions_file="$STORE_DIR/.versions"
+    [ ! -s "$versions_file" ] && return 0
+
+    local auto_update="true"
+    if [ -f "$STORE_CONFIG" ]; then
+        # shellcheck source=/dev/null
+        source "$STORE_CONFIG" 2>/dev/null || true
+        auto_update="${AUTO_UPDATE:-true}"
+    fi
+
+    local reg_url="https://raw.githubusercontent.com/${GITHUB_REPO}/main/store.json"
+    local reg_json="" releases_json=""
+    if command -v curl >/dev/null 2>&1; then
+        reg_json=$(curl -fsSL --connect-timeout 2 --max-time 4 "$reg_url" 2>/dev/null || true)
+        if [ -z "$reg_json" ]; then
+            [ -f "$LIB_DIR/store.json" ] && reg_json=$(cat "$LIB_DIR/store.json")
+            [ -z "$reg_json" ] && [ -f "$SELF_DIR/store.json" ] && reg_json=$(cat "$SELF_DIR/store.json")
+        fi
+        [ -z "$reg_json" ] && return 0
+        releases_json=$(curl -fsSL --connect-timeout 2 --max-time 5 "https://api.github.com/repos/${GITHUB_REPO}/releases" 2>/dev/null || true)
+    elif command -v wget >/dev/null 2>&1; then
+        reg_json=$(wget -qO- --timeout=4 "$reg_url" 2>/dev/null || true)
+        if [ -z "$reg_json" ]; then
+            [ -f "$LIB_DIR/store.json" ] && reg_json=$(cat "$LIB_DIR/store.json")
+            [ -z "$reg_json" ] && [ -f "$SELF_DIR/store.json" ] && reg_json=$(cat "$SELF_DIR/store.json")
+        fi
+        [ -z "$reg_json" ] && return 0
+        releases_json=$(wget -qO- --timeout=5 "https://api.github.com/repos/${GITHUB_REPO}/releases" 2>/dev/null || true)
+    fi
+    [ -z "$releases_json" ] && return 0
+
+    local reg_entries updates=""
+    reg_entries=$(printf "%s\n" "$reg_json" | awk '
+    BEGIN { in_str=0; esc=0; key=""; val=""; got_key=0; depth=0 }
+    {
+        n = length($0)
+        for (i = 1; i <= n; i++) {
+            c = substr($0, i, 1)
+            if (in_str) {
+                if (esc) { val = val c; esc = 0 }
+                else if (c == "\\") { esc = 1 }
+                else if (c == "\"") {
+                    in_str = 0
+                    if (got_key == 1) {
+                        if (key == "name") name = val
+                        else if (key == "tag_prefix") prefix = val
+                        else if (key == "asset_name") asset = val
+                        got_key = 0; key = ""
+                    } else { key = val; got_key = 2 }
+                    val = ""
+                } else { val = val c }
+            } else {
+                if (c == "\"") { in_str = 1; val = "" }
+                else if (c == ":" && got_key == 2) { got_key = 1 }
+                else if (c == "{") { depth++; got_key = 0; if (depth == 2) { name=""; prefix=""; asset="" } }
+                else if (c == "}") { if (depth == 2 && name != "") print name "|" prefix "|" asset; depth--; got_key = 0 }
+                else if (c == "," || c == "]") { got_key = 0 }
+            }
+        }
+    }')
+
+    while IFS='|' read -r name prefix asset_name; do
+        [ -z "$name" ] && continue
+        [ -n "$target_script" ] && [ "$name" != "$target_script" ] && continue
+        local cur_ver
+        cur_ver=$(grep -E "^${name}=" "$versions_file" 2>/dev/null | head -n 1 | cut -d'=' -f2- || true)
+        [ -z "$cur_ver" ] && continue
+
+        local rel_info latest dl_url
+        rel_info=$(printf "%s\n" "$releases_json" | awk -v prefix="$prefix" -v target_asset="$asset_name" '
+        BEGIN { in_str=0; esc=0; got_key=0; key=""; val=""; depth=0; bare="" }
+        function flush_bare() {
+            if (got_key == 1 && bare != "") {
+                if (depth == 1 && key == "draft") draft = bare
+                else if (depth == 1 && key == "prerelease") prerelease = bare
+                got_key = 0; key = ""
+            }
+            bare = ""
+        }
+        {
+            n = length($0)
+            for (i = 1; i <= n; i++) {
+                c = substr($0, i, 1)
+                if (in_str) {
+                    if (esc) { val = val c; esc = 0 }
+                    else if (c == "\\") { esc = 1 }
+                    else if (c == "\"") {
+                        in_str = 0
+                        if (got_key == 1) {
+                            if (depth == 1 && key == "tag_name") tag = val
+                            else if (depth == 2 && key == "name") cur_asset = val
+                            else if (depth == 2 && key == "browser_download_url") cur_url = val
+                            got_key = 0; key = ""
+                        } else { key = val; got_key = 2 }
+                        val = ""
+                    } else { val = val c }
+                } else {
+                    if (c == "\"") { bare = ""; in_str = 1; val = "" }
+                    else if (c == ":" && got_key == 2) { got_key = 1; bare = "" }
+                    else if (c == "{") {
+                        flush_bare(); depth++
+                        if (depth == 1) { tag=""; draft="false"; prerelease="false"; found_url="" }
+                        else if (depth == 2) { cur_asset=""; cur_url="" }
+                        got_key = 0
+                    } else if (c == "}") {
+                        flush_bare()
+                        if (depth == 2 && cur_asset == target_asset && cur_url != "") { found_url = cur_url }
+                        else if (depth == 1 && draft == "false" && prerelease == "false" && index(tag, prefix) == 1 && found_url != "") {
+                            print substr(tag, length(prefix) + 1) "|" found_url
+                            exit 0
+                        }
+                        depth--; got_key = 0
+                    } else if (c == "," || c == "]") { flush_bare(); got_key = 0 }
+                    else if (c ~ /[A-Za-z0-9_.-]/ && got_key == 1) { bare = bare c }
+                }
+            }
+        }')
+        [ -z "$rel_info" ] && continue
+        latest="${rel_info%%|*}"
+        dl_url="${rel_info#*|}"
+        if [ "$latest" != "$cur_ver" ]; then
+            updates+="${name}|${cur_ver}|${latest}|${dl_url}"$'\n'
+        fi
+    done <<< "$reg_entries"
+
+    [ -z "$updates" ] && return 0
+
+    while IFS='|' read -r name cur_ver latest_ver dl_url; do
+        [ -z "$name" ] && continue
+        local do_update=0
+        if [ "$auto_update" = "true" ]; then
+            echo -e "${C_SUBTITLE}Auto-updating Store script ${name} (${cur_ver} -> ${latest_ver})...${RESET}"
+            do_update=1
+        else
+            printf "${C_SUBTITLE}Store update available for %s (%s -> %s). Update now? [y/N]: ${RESET}" "$name" "$cur_ver" "$latest_ver"
+            read -r ans </dev/tty || ans=""
+            [[ "$ans" =~ ^[Yy]$ ]] && do_update=1
+        fi
+        if [ "$do_update" -eq 1 ]; then
+            local tmp_file
+            tmp_file=$(mktemp)
+            if ((command -v curl >/dev/null 2>&1 && curl -fsSL --connect-timeout 4 --max-time 20 -o "$tmp_file" "$dl_url") || \
+               (command -v wget >/dev/null 2>&1 && wget -qO "$tmp_file" --timeout=20 "$dl_url")) && [ -s "$tmp_file" ]; then
+                chmod +x "$tmp_file"
+                mv "$tmp_file" "$STORE_DIR/$name"
+                local tmp_ver
+                tmp_ver=$(mktemp)
+                grep -v -E "^${name}=" "$versions_file" > "$tmp_ver" 2>/dev/null || true
+                echo "${name}=${latest_ver}" >> "$tmp_ver"
+                mv "$tmp_ver" "$versions_file"
+                echo -e "${C_LIVE}Updated ${name} to v${latest_ver}.${RESET}"
+            else
+                rm -f "$tmp_file"
+                echo -e "${C_ERR}Failed to update ${name}.${RESET}"
+            fi
+        fi
+    done <<< "$updates"
+}
+
 check_for_updates "$@"
+check_store_updates
 enter_tui
 
 while true; do

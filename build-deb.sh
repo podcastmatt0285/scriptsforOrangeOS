@@ -19,6 +19,8 @@ chmod 0755 "$BUILD_DIR" "$BUILD_DIR/DEBIAN" "$BUILD_DIR/usr" "$BUILD_DIR/usr/bin
 install -m 0755 "$ROOT_DIR/manage-scripts" "$BUILD_DIR/usr/bin/manage-scripts"
 sed -i "s/^APP_VERSION=.*/APP_VERSION=\"$VERSION\"/" "$BUILD_DIR/usr/bin/manage-scripts"
 install -m 0755 "$ROOT_DIR/cleanup" "$BUILD_DIR/usr/lib/$APP_NAME/cleanup"
+install -m 0755 "$ROOT_DIR/store" "$BUILD_DIR/usr/lib/$APP_NAME/store"
+install -m 0644 "$ROOT_DIR/store.json" "$BUILD_DIR/usr/lib/$APP_NAME/store.json"
 install -m 0644 "$ROOT_DIR/README.md" "$BUILD_DIR/usr/share/doc/$APP_NAME/README.md"
 install -m 0644 "$ROOT_DIR/docs/manage-scripts.md" "$BUILD_DIR/usr/share/doc/$APP_NAME/manage-scripts.md"
 install -m 0644 "$ROOT_DIR/docs/cleanup.md" "$BUILD_DIR/usr/share/doc/$APP_NAME/cleanup.md"
