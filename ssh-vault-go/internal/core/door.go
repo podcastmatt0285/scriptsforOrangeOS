@@ -12,6 +12,7 @@ import (
 
 	"github.com/podcastmatt0285/scriptsforOrangeOS/ssh-vault-go/internal/catalog"
 	"github.com/podcastmatt0285/scriptsforOrangeOS/ssh-vault-go/internal/door"
+	"github.com/podcastmatt0285/scriptsforOrangeOS/ssh-vault-go/internal/rc"
 	"github.com/podcastmatt0285/scriptsforOrangeOS/ssh-vault-go/internal/seclog"
 	"github.com/podcastmatt0285/scriptsforOrangeOS/ssh-vault-go/internal/vault"
 	"golang.org/x/crypto/chacha20poly1305"
@@ -110,6 +111,13 @@ type Door struct {
 	// cancel stops a join still under way; closed is set by CloseSession.
 	cancel context.CancelFunc
 	closed bool
+	// mode is the session's mode (door.ModeTransfer or door.ModeControl),
+	// once known.
+	mode string
+	// rcs is a client's side of Door 3: nothing runs on this device until
+	// its person agrees. granted is a host's list of clients that agreed.
+	rcs     *rc.Server
+	granted map[string]grantRec
 
 	// peers are this client's sealed links to other clients; linking
 	// holds the names being set up.
@@ -246,6 +254,27 @@ type DoorView struct {
 	Name    string // this device's name in the session (client)
 	Ended   string
 	Links   []LinkView // sealed links to other clients (client)
+	Mode    string     // door.ModeTransfer or door.ModeControl, once known
+	// Control is this client's remote control state (Door 3).
+	Control ControlView
+	// Controllable lists the clients that let this host control them.
+	Controllable []ControlTarget
+}
+
+// ControlView is a client's Door 3 state.
+type ControlView struct {
+	Granted bool
+	Until   time.Time
+	LastUse time.Time
+	Running int    // shells and commands the host has open here
+	Last    string // the last thing the host did here
+}
+
+// ControlTarget is a client that agreed to be controlled.
+type ControlTarget struct {
+	Name  string
+	Until time.Time
+	Idle  int // minutes without input before it ends
 }
 
 // LinkView is one sealed link to another client.
@@ -268,7 +297,21 @@ func (d *Door) View() DoorView {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	v := DoorView{Host: d.host, Client: d.client, Joining: d.joining, JoinErr: d.joinErr,
-		Words: d.joinWords, Peer: d.joinHost, Name: d.joinName, Ended: d.ended}
+		Words: d.joinWords, Peer: d.joinHost, Name: d.joinName, Ended: d.ended, Mode: d.mode}
+	if ok, until := d.rcs.Granted(); ok {
+		v.Control = ControlView{Granted: true, Until: until, LastUse: d.rcs.LastUse(),
+			Running: d.rcs.Running(), Last: d.rcs.Last()}
+	}
+	if d.host != nil {
+		for name, r := range d.granted {
+			g := r.g
+			if t := d.host.Tunnel(name); t != nil && t == r.t && time.Now().Before(time.Unix(g.UntilUnix, 0)) {
+				v.Controllable = append(v.Controllable, ControlTarget{Name: name,
+					Until: time.Unix(g.UntilUnix, 0), Idle: g.IdleMinutes})
+			}
+		}
+		sort.Slice(v.Controllable, func(i, j int) bool { return v.Controllable[i].Name < v.Controllable[j].Name })
+	}
 	if d.fwd != nil {
 		v.SSHPort = d.fwd.Port()
 	}
@@ -299,7 +342,17 @@ func (d *Door) Active() bool {
 // ErrDoorBusy means a session is already open on this device.
 var ErrDoorBusy = errors.New("a session is already open; close it first")
 
-func (e *Env) doorPolicy() door.RekeyPolicy {
+// doorPolicy says when the host mixes a fresh exchange into hole 3: for
+// file transfer after a random 8-32 MiB or 2 minutes (Door 2), for remote
+// control on a timer, 60 seconds by default, and after 64 MiB (Door 3).
+func (e *Env) doorPolicy(mode string) door.RekeyPolicy {
+	if mode == door.ModeControl {
+		return door.RekeyPolicy{
+			MinBytes: 64 << 20,
+			MaxBytes: 64 << 20,
+			Every:    time.Duration(e.S.RCRekeySeconds) * time.Second,
+		}
+	}
 	return door.RekeyPolicy{
 		MinBytes: int64(e.S.RekeyMinMiB) << 20,
 		MaxBytes: int64(e.S.RekeyMaxMiB) << 20,
@@ -328,8 +381,8 @@ func (e *Env) OpenHostSession(mode string) error {
 	if e.Door.Active() {
 		return ErrDoorBusy
 	}
-	if mode != door.ModeTransfer {
-		return errors.New("Remote control (Door 3) comes in a later phase")
+	if mode != door.ModeTransfer && mode != door.ModeControl {
+		return errors.New("pick File transfer or Remote control")
 	}
 	if e.DryRun {
 		return errors.New("dry run: no session opened")
@@ -341,7 +394,7 @@ func (e *Env) OpenHostSession(mode string) error {
 		return errors.New("set this host's local Postgres URI in Settings first; hole 2 lives there")
 	}
 	e.CloseSession("replaced by a new session") // an ended one, if any
-	d := &Door{}
+	d := &Door{mode: mode}
 	hostLog := e.Log // the session's goroutines never read Env itself
 	mk := e.openers()
 	h, err := door.OpenHost(door.HostConfig{
@@ -349,7 +402,7 @@ func (e *Env) OpenHostSession(mode string) error {
 		Mode:    mode,
 		Name:    e.S.Device,
 		CodeTTL: time.Duration(e.S.CodeMinutes) * time.Minute,
-		Policy:  e.doorPolicy(),
+		Policy:  e.doorPolicy(mode),
 		Sealer:  doorSealer{v: e.V},
 		Store:   store,
 		Approve: func(client, words string) bool {
@@ -398,6 +451,9 @@ func (e *Env) openers() func(d *Door, peerName func() string, role string) door.
 func openerFor(log *seclog.Log, sshd int, downloads, device string, d *Door, peerName func() string, role string) door.Opener {
 	return func(kind string, meta []byte) (func(*door.Channel), string) {
 		peer := peerName()
+		if role != rolePeer && d.sessMode() == door.ModeControl {
+			return controlOpener(log, d, peer, role, kind, meta)
+		}
 		switch kind {
 		case door.SSHKind:
 			if role != roleHost {
@@ -620,7 +676,11 @@ func (e *Env) StartJoin(addr, code string) (func(), error) {
 		return d.joinHost
 	}
 	mk := e.openers()
-	d.sealer, d.policy = sealer, e.doorPolicy()
+	d.sealer, d.policy = sealer, e.doorPolicy(door.ModeTransfer)
+	d.rcs = &rc.Server{Log: e.Log.Add}
+	limits := rc.Limits{Idle: time.Duration(e.S.RCIdleMinutes) * time.Minute,
+		Max: time.Duration(e.S.RCMaxMinutes) * time.Minute}
+	device := e.S.Device
 	d.peerOpener = func(p string) door.Opener { return mk(d, func() string { return p }, rolePeer) }
 	opener := e.doorOpener(d, host, roleClient)
 	log := e.Log
@@ -630,7 +690,8 @@ func (e *Env) StartJoin(addr, code string) (func(), error) {
 			Addr: addr, Code: code, Sealer: sealer, Opener: opener,
 			Paired: func(host, client, mode, words string) {
 				d.mu.Lock()
-				d.joinWords, d.joinHost, d.joinName = words, host, client
+				d.joinWords, d.joinHost, d.joinName, d.mode = words, host, client, mode
+				d.rcs.Host = host
 				d.mu.Unlock()
 			},
 		})
@@ -647,6 +708,7 @@ func (e *Env) StartJoin(addr, code string) (func(), error) {
 			return
 		}
 		t.SetOnClose(func(reason string) {
+			d.rcs.Stop()
 			log.Add("DOOR", "Session with "+t.Peer+" ended: "+reason)
 			d.event("Session ended: " + reason)
 			d.mu.Lock()
@@ -657,7 +719,11 @@ func (e *Env) StartJoin(addr, code string) (func(), error) {
 				f.Close()
 			}
 		})
-		f, _ := door.ForwardSSH(t)
+		control := t.Mode == door.ModeControl
+		var f *door.SSHForward
+		if !control {
+			f, _ = door.ForwardSSH(t)
+		}
 		d.mu.Lock()
 		if d.closed { // left just as the host let this device in
 			d.joining = false
@@ -686,6 +752,12 @@ func (e *Env) StartJoin(addr, code string) (func(), error) {
 			d.mu.Unlock()
 		default:
 		}
+		if control {
+			log.Add("DOOR", fmt.Sprintf("Joined %s's remote control session as %s", t.Peer, t.Self))
+			d.event("Joined " + t.Peer + " as " + t.Self + ": decide on control")
+			d.askControl(log, t, device, limits)
+			return
+		}
 		log.Add("DOOR", fmt.Sprintf("Joined %s's file transfer session as %s", t.Peer, t.Self))
 		d.event("Joined " + t.Peer + " as " + t.Self)
 	}, nil
@@ -697,6 +769,9 @@ func (e *Env) StartJoin(addr, code string) (func(), error) {
 func (e *Env) SendItem(peer, path string) error {
 	d := e.Door
 	v := d.View()
+	if v.Mode == door.ModeControl {
+		return errControlOnly
+	}
 	var t *door.Tunnel
 	switch {
 	case v.Host != nil:
@@ -750,6 +825,9 @@ func (e *Env) LinkPeer(peer string) (func(), error) {
 	}
 	if err := door.ValidName(peer); err != nil {
 		return nil, err
+	}
+	if d.sessMode() == door.ModeControl {
+		return nil, errControlOnly
 	}
 	d.mu.Lock()
 	t, sealer, policy := d.client, d.sealer, d.policy
@@ -883,12 +961,13 @@ func (e *Env) CloseSession(reason string) {
 	d.closed = true
 	qs := d.questions
 	d.questions = nil
-	h, c, f, cancel := d.host, d.client, d.fwd, d.cancel
+	h, c, f, cancel, rcs := d.host, d.client, d.fwd, d.cancel, d.rcs
 	var links []*door.PeerLink
 	for _, l := range d.peers {
 		links = append(links, l)
 	}
 	d.mu.Unlock()
+	rcs.Stop()
 	for _, l := range links {
 		l.T.Close(reason)
 	}

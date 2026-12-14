@@ -118,6 +118,7 @@ func (m *Model) sessionKey(name string) (tea.Model, tea.Cmd) {
 	e := m.env
 	v := e.Door.View()
 	active := e.Door.Active()
+	control := v.Mode == door.ModeControl
 	switch name {
 	case "b", "B", "ESC", "q", "Q", "QUIT":
 		m.scr = scrMain
@@ -125,9 +126,17 @@ func (m *Model) sessionKey(name string) (tea.Model, tea.Cmd) {
 	case "?":
 		return m, m.wizard(func(c *Console) { showHelp(c, "session", e.P.Downloads) })
 	case "r", "R":
-		if !active {
-			m.status = statusLine{style: theme.Warn, text: "Remote control (Door 3) comes in a later version."}
+		if active {
+			return m, nil
 		}
+		if err := e.OpenHostSession(door.ModeControl); err != nil {
+			m.status = statusLine{style: theme.Err, text: "✗ " + err.Error()}
+			return m, nil
+		}
+		m.sess.code = ""
+		e.Security("DOOR", fmt.Sprintf("Opened a remote control session on UDP %d", e.GatePort()))
+		m.setStatus("✓ Remote control session open. Press a to make a code for the client.")
+		return m, m.startDoorTick()
 	case "o", "O":
 		if active {
 			return m, nil
@@ -150,7 +159,7 @@ func (m *Model) sessionKey(name string) (tea.Model, tea.Cmd) {
 			return m, m.run(false, m.addClient)
 		}
 	case "s", "S":
-		if v.Host != nil || v.Client != nil {
+		if (v.Host != nil || v.Client != nil) && !control {
 			return m, m.wizard(m.sendWizard)
 		}
 	case "d", "D":
@@ -158,7 +167,7 @@ func (m *Model) sessionKey(name string) (tea.Model, tea.Cmd) {
 			return m, m.run(false, m.dropClient)
 		}
 	case "l", "L":
-		if v.Client != nil && active {
+		if v.Client != nil && active && !control {
 			return m, m.wizard(m.linkWizard)
 		}
 	case "u", "U":
@@ -166,15 +175,26 @@ func (m *Model) sessionKey(name string) (tea.Model, tea.Cmd) {
 			return m, m.run(false, m.unlinkWizard)
 		}
 	case "h", "H":
-		if v.Client != nil {
+		switch {
+		case v.Host != nil && control:
+			return m, m.wizard(func(c *Console) { m.controlShell(c, false) })
+		case v.Client != nil && !control:
 			return m, m.wizard(m.doorShell)
 		}
+	case "t", "T":
+		if v.Host != nil && control {
+			return m, m.wizard(func(c *Console) { m.controlShell(c, true) })
+		}
+	case "c", "C":
+		if v.Host != nil && control {
+			return m, m.wizard(m.controlCommand)
+		}
 	case "g", "G":
-		if v.Client != nil {
+		if v.Client != nil && !control {
 			return m, m.wizard(m.doorPostgres)
 		}
 	case "p", "P":
-		if v.Client != nil {
+		if v.Client != nil && !control {
 			return m, m.wizard(m.doorPushKey)
 		}
 	case "x", "X":
@@ -563,7 +583,7 @@ func (m *Model) renderSession(c *canvas.Canvas) {
 			seg{Text: " UDP │ Strangers dropped: "}, seg{Style: pick(v.Host.BadPackets() > 0, theme.Warn, theme.OK), Text: fmt.Sprint(v.Host.BadPackets())})
 	} else {
 		c.PutSegs(2, 3, seg{Text: "Keys: "}, seg{Style: t.Primary, Text: "3 holes, new keys per packet"},
-			seg{Text: " │ Inside: "}, seg{Style: t.Alt, Text: "OpenSSH"})
+			seg{Text: " │ Inside: "}, seg{Style: t.Alt, Text: pick(v.Mode == door.ModeControl, "remote control", "OpenSSH")})
 	}
 
 	midH := lines - 7
@@ -592,6 +612,11 @@ func (m *Model) renderSession(c *canvas.Canvas) {
 		if len(cl) == 0 {
 			put(theme.Muted, "Nobody yet. Press a to make a code for a client.")
 		}
+		control := v.Mode == door.ModeControl
+		granted := map[string]core.ControlTarget{}
+		for _, g := range v.Controllable {
+			granted[g.Name] = g
+		}
 		for _, x := range cl {
 			st := theme.Text
 			detail := ""
@@ -599,6 +624,14 @@ func (m *Model) renderSession(c *canvas.Canvas) {
 			case "connected":
 				st = theme.OK
 				detail = fmt.Sprintf("↑%s ↓%s ⟳%d", door.HumanSize(x.Sent), door.HumanSize(x.Received), x.Rotations)
+				if control {
+					if g, ok := granted[x.Name]; ok {
+						x.State = "you control"
+						detail = fmt.Sprintf("until %s ⟳%d", g.Until.Format("15:04"), x.Rotations)
+					} else {
+						st, x.State, detail = theme.Warn, "deciding", "waiting on a yes"
+					}
+				}
 			case "code waiting":
 				detail = "until " + x.Expires.Format("15:04")
 			default:
@@ -617,6 +650,33 @@ func (m *Model) renderSession(c *canvas.Canvas) {
 			}
 		}
 		keys = []string{"a", "Add", "s", "Send", "d", "Drop", "x", "Close", "b", "Back"}
+		if control {
+			if len(v.Controllable) > 0 {
+				row++
+				put(t.Primary, "h shell  t tmux  c one command")
+			}
+			keys = []string{"a", "Add", "h", "Shell", "t", "tmux", "c", "Cmd", "d", "Drop", "x", "Close"}
+		}
+	case v.Client != nil && active && v.Mode == door.ModeControl:
+		put(theme.OK, "In "+v.Peer+"'s remote control session as "+v.Name+".")
+		put(theme.Muted, "Check code was: "+v.Words)
+		row++
+		if cv := v.Control; cv.Granted {
+			put(theme.Warn, v.Peer+" may control this device until "+cv.Until.Format("15:04")+".")
+			put(theme.Text, fmt.Sprintf("It ends after %d idle minutes,", e.S.RCIdleMinutes))
+			put(theme.Text, "or at once if you press !.")
+			row++
+			put(theme.Text, fmt.Sprintf("Open now: %d. Keys changed %d times.", cv.Running, v.Client.Rotations.Load()))
+			if cv.Last != "" {
+				put(theme.Muted, "Last: "+cv.Last)
+			}
+			put(theme.Muted, "Each shell and command goes in your log.")
+			keys = []string{"!", "End now", "x", "Leave", "b", "Back"}
+		} else {
+			put(theme.Text, "Nothing runs here until you say yes.")
+			put(theme.Muted, "Answer the question, or press x to leave.")
+			keys = []string{"x", "Leave", "b", "Back"}
+		}
 	case v.Client != nil && active:
 		put(theme.OK, "In "+v.Peer+"'s session as "+v.Name+".")
 		put(theme.Muted, "Check code was: "+v.Words)
@@ -677,8 +737,9 @@ func (m *Model) renderSession(c *canvas.Canvas) {
 		put(t.Primary, "j  Join a host with its one-time code")
 		put(theme.Muted, "   Same network only, for now.")
 		row++
-		put(theme.Muted, "r  Remote control (Door 3) comes later")
-		keys = []string{"o", "Host", "j", "Join", "b", "Back", "?", "Help"}
+		put(t.Primary, "r  Host a remote control session here")
+		put(theme.Muted, "   A client that agrees lets you open a shell on it.")
+		keys = []string{"o", "Host", "r", "Remote", "j", "Join", "b", "Back", "?", "Help"}
 		if e.Door != nil {
 			keys = append([]string{"x", "Clear"}, keys...)
 		}
@@ -746,8 +807,12 @@ func (m *Model) codeWaiting(h *door.Host) bool {
 
 func (m *Model) sessionHint(v core.DoorView, active bool) string {
 	switch {
+	case v.Host != nil && v.Mode == door.ModeControl:
+		return "A client must agree on its own screen before you can control it."
 	case v.Host != nil:
 		return "Each client needs its own code. Nobody can control this host."
+	case v.Client != nil && active && v.Mode == door.ModeControl:
+		return "! ends the host's control at once, on any screen."
 	case v.Client != nil && active:
 		return "Everything here goes through the three-hole door. l links to another client."
 	case v.Joining:

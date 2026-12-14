@@ -37,9 +37,17 @@ type Settings struct {
 	RekeyMinMiB int
 	RekeyMaxMiB int
 	SSHDPort    int
-	PGUser      string
-	PGName      string
-	PGURL       string // from host.conf
+	// Door 3, remote control. RCRekeySeconds is how often the host mixes
+	// in a fresh exchange (15 to 600). RCIdleMinutes and RCMaxMinutes are
+	// how long this device lets itself be controlled: it ends after that
+	// long with nothing from the host, and after that long in total (1 to
+	// 1440 each).
+	RCRekeySeconds int
+	RCIdleMinutes  int
+	RCMaxMinutes   int
+	PGUser         string
+	PGName         string
+	PGURL          string // from host.conf
 }
 
 // Defaults returns the bash version's defaults.
@@ -70,6 +78,9 @@ func Defaults() Settings {
 		RekeyMinMiB:     8,
 		RekeyMaxMiB:     32,
 		SSHDPort:        defaultSSHDPort(),
+		RCRekeySeconds:  60,
+		RCIdleMinutes:   15,
+		RCMaxMinutes:    480,
 	}
 }
 
@@ -200,6 +211,9 @@ func (s *Settings) Normalize() {
 		s.RekeyMaxMiB = s.RekeyMinMiB
 	}
 	s.SSHDPort = clampDefault(s.SSHDPort, 1, 65535, d.SSHDPort)
+	s.RCRekeySeconds = clampDefault(s.RCRekeySeconds, 15, 600, d.RCRekeySeconds)
+	s.RCIdleMinutes = clampDefault(s.RCIdleMinutes, 1, 1440, d.RCIdleMinutes)
+	s.RCMaxMinutes = clampDefault(s.RCMaxMinutes, 1, 1440, d.RCMaxMinutes)
 	if s.GatePort != 0 && (s.GatePort < 1024 || s.GatePort > 65535) {
 		s.GatePort = 0
 	}

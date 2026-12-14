@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/podcastmatt0285/scriptsforOrangeOS/ssh-vault-go/internal/door"
+	"github.com/podcastmatt0285/scriptsforOrangeOS/ssh-vault-go/internal/rc"
 )
 
 type memHoles struct {
@@ -105,8 +107,8 @@ func TestDoorSessionThroughEnv(t *testing.T) {
 	host.S.GatePort = freeUDPPort(t)
 	client := unlockedEnv(t, "pixel")
 
-	if err := host.OpenHostSession(door.ModeControl); err == nil {
-		t.Fatal("remote control opened before Door 3 exists")
+	if err := host.OpenHostSession("bogus"); err == nil {
+		t.Fatal("a session opened in an unknown mode")
 	}
 	if err := host.OpenHostSession(door.ModeTransfer); err != nil {
 		t.Fatal(err)
@@ -372,4 +374,125 @@ func TestSealedLinkThroughEnv(t *testing.T) {
 	if len(laptop.SealedPeers()) != 0 {
 		t.Fatal("a refused link can still send")
 	}
+}
+
+// Door 3 through Env: a client says yes, the host runs a command and a
+// shell on it, nothing else crosses a control session, and the client
+// ends it at once. A second client says no and leaves.
+func TestRemoteControlThroughEnv(t *testing.T) {
+	host := unlockedEnv(t, "chromebook")
+	host.DoorStore = &memHoles{}
+	host.S.GatePort = freeUDPPort(t)
+	if err := host.OpenHostSession(door.ModeControl); err != nil {
+		t.Fatal(err)
+	}
+	defer host.CloseSession("test over")
+	if p := host.doorPolicy(door.ModeControl); p.Every != time.Minute || p.MinBytes != 64<<20 || p.MaxBytes != 64<<20 {
+		t.Fatalf("Door 3 policy %+v", p)
+	}
+	phone := joinAs(t, host, "pixel")
+	if v := phone.Door.View(); v.Mode != door.ModeControl || v.SSHPort != 0 {
+		t.Fatalf("client view: mode %q, ssh port %d", v.Mode, v.SSHPort)
+	}
+
+	// Nothing runs before the client's yes.
+	if _, err := host.RemoteCommand("pixel", "true"); err == nil || !strings.Contains(err.Error(), "hasn't agreed") {
+		t.Fatalf("command before consent: %v", err)
+	}
+	if phone.BeingControlled() {
+		t.Fatal("controlled before saying yes")
+	}
+	answer(t, phone.Door, "control this device", true)
+	waitFor(t, "the host to see the yes", func() bool { return len(host.Door.View().Controllable) == 1 })
+	if c := host.Door.View().Controllable[0]; c.Name != "pixel" || c.Idle != 15 || time.Until(c.Until) < 7*time.Hour {
+		t.Fatalf("controllable %+v", c)
+	}
+	if !phone.BeingControlled() || phone.ControlLastUse().IsZero() {
+		t.Fatal("the client doesn't show it's controlled")
+	}
+
+	// A control session carries nothing else.
+	f := filepath.Join(t.TempDir(), "x.txt")
+	os.WriteFile(f, []byte("x"), 0o600)
+	if err := host.SendItem("pixel", f); err != errControlOnly {
+		t.Fatalf("host send: %v", err)
+	}
+	if err := phone.SendItem("chromebook", f); err != errControlOnly {
+		t.Fatalf("client send: %v", err)
+	}
+	if _, err := phone.LinkPeer("laptop"); err != errControlOnly {
+		t.Fatalf("link: %v", err)
+	}
+	if _, err := phone.Door.View().Client.OpenChannel(door.SSHKind, nil, 5*time.Second); err == nil {
+		t.Fatal("the client reached the host's sshd in a control session")
+	}
+	if _, err := host.Door.View().Host.Tunnel("pixel").OpenChannel(door.XferKind, nil, 5*time.Second); err == nil {
+		t.Fatal("the host offered a file in a control session")
+	}
+
+	// A single command.
+	if _, err := host.RemoteCommand("laptop", "true"); err == nil {
+		t.Fatal("ran a command on someone not in the session")
+	}
+	st, err := host.RemoteCommand("pixel", "echo hi from $SSH_VAULT_REMOTE; exit 4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	x, err := rc.Run(st, &out)
+	if err != nil || x.Code != 4 || !strings.Contains(out.String(), "hi from 1") {
+		t.Fatalf("command: %+v %v %q", x, err, out.String())
+	}
+
+	// A shell.
+	st, err = host.RemoteShell("pixel", "xterm", rc.Size{Rows: 24, Cols: 80}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	inR, inW := io.Pipe()
+	defer inW.Close()
+	go func() {
+		time.Sleep(300 * time.Millisecond)
+		io.WriteString(inW, "echo shell-ok; exit\n")
+	}()
+	var sh strings.Builder
+	x, err = rc.Attach(st, inR, &sh, nil)
+	if err != nil || x.Code != 0 || !strings.Contains(sh.String(), "shell-ok") {
+		t.Fatalf("shell: %+v %v %q", x, err, sh.String())
+	}
+	if _, err := host.RemoteShell("pixel", "xterm", rc.Size{}, "bad name"); err == nil {
+		t.Fatal("bad tmux name accepted")
+	}
+	if !strings.Contains(phone.Door.View().Control.Last, "chromebook opened a shell here") {
+		t.Fatalf("last: %q", phone.Door.View().Control.Last)
+	}
+	logs := readLog(t, phone)
+	for _, want := range []string{"chromebook may control this device until", "chromebook ran a command here: echo hi from $SSH_VAULT_REMOTE; exit 4", "chromebook opened a shell here"} {
+		if !strings.Contains(logs, want) {
+			t.Fatalf("client log lacks %q:\n%s", want, logs)
+		}
+	}
+
+	// A second client says no and leaves.
+	laptop := joinAs(t, host, "laptop")
+	answer(t, laptop.Door, "control this device", false)
+	waitFor(t, "laptop to leave", func() bool { return laptop.Door.View().Ended != "" })
+	if got := laptop.Door.View().Ended; got != "laptop said no to remote control" {
+		t.Fatalf("laptop ended: %q", got)
+	}
+
+	// The client ends it at once.
+	phone.EndControl()
+	if phone.Door != nil || phone.BeingControlled() {
+		t.Fatal("still controlled after ending it")
+	}
+	waitFor(t, "the host to lose pixel", func() bool { return len(host.Door.View().Controllable) == 0 })
+	if _, err := host.RemoteCommand("pixel", "true"); err == nil {
+		t.Fatal("ran a command after the client ended control")
+	}
+}
+
+func readLog(t *testing.T, e *Env) string {
+	t.Helper()
+	return strings.Join(e.Log.Tail(200), "\n")
 }
