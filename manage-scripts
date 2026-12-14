@@ -1,8 +1,8 @@
 #!/bin/bash
-# SCRIPT ARCHITECT - Full-Screen Interactive CLI Script Manager
+# LOCKER ROOM - The official OrangeOS script manager (full-screen CLI)
 
 APP_NAME="scriptsfororangeos"
-APP_VERSION="0.3.2"
+APP_VERSION="0.3.3"
 GITHUB_REPO="podcastmatt0285/scriptsforOrangeOS"
 LIB_DIR="${PREFIX:-/usr}/lib/scriptsfororangeos"
 SCRIPT_DIR="/usr/local/bin"
@@ -26,6 +26,7 @@ for arg in "$@"; do
             exit 0
             ;;
         --help|-h)
+            echo "Locker Room, the official OrangeOS script manager"
             echo "Usage: manage-scripts [--no-update-check] [--version] [--help]"
             exit 0
             ;;
@@ -86,6 +87,7 @@ leave_tui() {
 }
 
 cleanup_exit() {
+    declare -F splash_cleanup >/dev/null && splash_cleanup
     leave_tui
     exit 0
 }
@@ -780,10 +782,15 @@ draw_top_bar() {
     local right_badge="$2"
     tput cup 0 0
 
-    local left_txt="  ◆ SCRIPT ARCHITECT  │  $subtitle"
+    local left_txt="  ◆ LOCKER ROOM  │  $subtitle"
     local right_txt="$right_badge  "
+    # Keep the bar on one line: drop the badge, then shorten the subtitle.
+    if [ $(( ${#left_txt} + ${#right_txt} + 2 )) -gt "$TERM_COLS" ]; then
+        right_txt=""
+        [ "${#left_txt}" -gt "$TERM_COLS" ] && left_txt=$(fit_text "$left_txt" "$TERM_COLS")
+    fi
     local gap=$((TERM_COLS - ${#left_txt} - ${#right_txt}))
-    [ "$gap" -lt 1 ] && gap=1
+    [ "$gap" -lt 0 ] && gap=0
 
     printf "%s%s%s" "$BG_HEADER" "$C_TITLE" "$left_txt"
     printf "%*s" "$gap" ""
@@ -1215,7 +1222,9 @@ draw_dashboard() {
     tput clear
 
     local badge="Live: $live_count  │  Drafts: $draft_count"
-    draw_top_bar "Interactive Custom Terminal Workspace" "$badge"
+    local subtitle="The official OrangeOS script manager"
+    [ "$TERM_COLS" -lt 100 ] && subtitle="Official script manager"
+    draw_top_bar "$subtitle" "$badge"
 
     local body_top=3
     local body_height=$((TERM_LINES - 5))
@@ -1423,7 +1432,10 @@ check_for_updates() {
     local api_url="https://api.github.com/repos/$GITHUB_REPO/releases/latest"
     local release_json=""
 
-    if command -v curl >/dev/null 2>&1; then
+    if [ -n "$STARTUP_PREFETCH" ] && [ -f "$STARTUP_PREFETCH/self.fetched" ]; then
+        # Fetched in the background while the splash played.
+        release_json=$(cat "$STARTUP_PREFETCH/self.json" 2>/dev/null || true)
+    elif command -v curl >/dev/null 2>&1; then
         release_json=$(curl -fsSL --connect-timeout 2 --max-time 4 "$api_url" 2>/dev/null || true)
     elif command -v wget >/dev/null 2>&1; then
         release_json=$(wget -qO- --timeout=4 "$api_url" 2>/dev/null || true)
@@ -1445,6 +1457,7 @@ check_for_updates() {
     current_ver=$(get_installed_version)
 
     if command -v dpkg >/dev/null 2>&1 && dpkg --compare-versions "$latest_ver" gt "$current_ver" 2>/dev/null; then
+        begin_startup_notice
         echo ""
         echo -e "${C_DRAFT}Warning! You are using an outdated version ($current_ver -> $latest_ver).${RESET}"
         printf "Would you like to update now? [y/N]: "
@@ -1466,6 +1479,7 @@ check_for_updates() {
                     rm -f "$tmp_deb"
                     echo -e "${C_LIVE}Updated to $latest_ver! Relaunching...${RESET}"
                     sleep 1
+                    splash_cleanup
                     exec "$0" "$@"
                 else
                     rm -f "$tmp_deb"
@@ -1522,7 +1536,16 @@ check_store_updates() {
 
     local reg_url="https://raw.githubusercontent.com/${GITHUB_REPO}/main/store.json"
     local reg_json="" releases_json=""
-    if command -v curl >/dev/null 2>&1; then
+    if [ -n "$STARTUP_PREFETCH" ] && [ -f "$STARTUP_PREFETCH/store.fetched" ]; then
+        # Fetched in the background while the splash played.
+        reg_json=$(cat "$STARTUP_PREFETCH/reg.json" 2>/dev/null || true)
+        if [ -z "$reg_json" ]; then
+            [ -f "$LIB_DIR/store.json" ] && reg_json=$(cat "$LIB_DIR/store.json")
+            [ -z "$reg_json" ] && [ -f "$SELF_DIR/store.json" ] && reg_json=$(cat "$SELF_DIR/store.json")
+        fi
+        [ -z "$reg_json" ] && return 0
+        releases_json=$(cat "$STARTUP_PREFETCH/rel.json" 2>/dev/null || true)
+    elif command -v curl >/dev/null 2>&1; then
         reg_json=$(curl -fsSL --connect-timeout 2 --max-time 4 "$reg_url" 2>/dev/null || true)
         if [ -z "$reg_json" ]; then
             [ -f "$LIB_DIR/store.json" ] && reg_json=$(cat "$LIB_DIR/store.json")
@@ -1648,15 +1671,16 @@ check_store_updates() {
     done <<< "$reg_entries"
 
     [ -z "$updates" ] && return 0
+    begin_startup_notice
 
     while IFS='|' read -r name cur_ver latest_ver dl_url; do
         [ -z "$name" ] && continue
         local do_update=0
         if [ "$auto_update" = "true" ]; then
-            echo -e "${C_SUBTITLE}Auto-updating Store script ${name} (${cur_ver} -> ${latest_ver})...${RESET}"
+            echo -e "${C_SUBTITLE}Auto-updating Free Agency script ${name} (${cur_ver} -> ${latest_ver})...${RESET}"
             do_update=1
         else
-            printf "${C_SUBTITLE}Store update available for %s (%s -> %s). Update now? [y/N]: ${RESET}" "$name" "$cur_ver" "$latest_ver"
+            printf "${C_SUBTITLE}Free Agency update available for %s (%s -> %s). Update now? [y/N]: ${RESET}" "$name" "$cur_ver" "$latest_ver"
             read -r ans </dev/tty || ans=""
             [[ "$ans" =~ ^[Yy]$ ]] && do_update=1
         fi
@@ -1690,14 +1714,650 @@ check_store_updates() {
     done <<< "$updates"
 }
 
-check_for_updates "$@"
-check_store_updates
+# ==============================================================================
+# STARTUP SPLASH: "MYCELIUM COURT" (3.5 s, any key skips)
+# ==============================================================================
+# A hand-inked ochre basketball drops onto a baseline, glowing mycelium roots
+# grow beneath it into the half-court key, free-throw circle and three-point
+# arc, gold nodes flare at the intersections, and the Locker Room name settles
+# in. awk draws every frame into a temp folder while the shell plays them, so
+# the update checks and the dashboard lists load in the background meanwhile.
+STARTUP_PREFETCH=""
+SPLASH_BG_PIDS=""
+SPLASH_FRAMES_DIR=""
+STARTUP_NOTICE=0
+
+# splash_mode prints "full", "compact" or "none" for this terminal (the
+# caller checks that stdin and stdout are a terminal).
+splash_mode() {
+    { : </dev/tty; } 2>/dev/null || { echo none; return; }
+    case "${TERM:-dumb}" in
+        dumb|unknown) echo none; return ;;
+        linux|vt*|cons25) echo compact; return ;;
+    esac
+    command -v awk >/dev/null 2>&1 || { echo compact; return; }
+    local cols lines
+    cols=$(tput cols 2>/dev/null || echo 80)
+    lines=$(tput lines 2>/dev/null || echo 24)
+    if [ "$cols" -lt 36 ] || [ "$lines" -lt 16 ]; then
+        echo compact
+    else
+        echo full
+    fi
+}
+
+# startup_prefetch fetches, into DIR, what the update checks and the first
+# dashboard draw need, so it all happens while the splash plays.
+startup_prefetch() {
+    local dir="$1"
+    trap - EXIT INT TERM
+    (
+        if [ "$SKIP_UPDATE_CHECK" -eq 0 ]; then
+            local url="https://api.github.com/repos/$GITHUB_REPO/releases/latest"
+            if command -v curl >/dev/null 2>&1; then
+                curl -fsSL --connect-timeout 2 --max-time 4 "$url" 2>/dev/null > "$dir/self.json"
+            elif command -v wget >/dev/null 2>&1; then
+                wget -qO- --timeout=4 "$url" 2>/dev/null > "$dir/self.json"
+            fi
+            touch "$dir/self.fetched"
+        fi
+    ) &
+    (
+        if [ "$SKIP_UPDATE_CHECK" -eq 0 ] && [ -s "$STORE_DIR/.versions" ]; then
+            local reg_url="https://raw.githubusercontent.com/${GITHUB_REPO}/main/store.json"
+            local rel_url="https://api.github.com/repos/${GITHUB_REPO}/releases"
+            if command -v curl >/dev/null 2>&1; then
+                curl -fsSL --connect-timeout 2 --max-time 4 "$reg_url" 2>/dev/null > "$dir/reg.json"
+                curl -fsSL --connect-timeout 2 --max-time 5 "$rel_url" 2>/dev/null > "$dir/rel.json"
+                touch "$dir/store.fetched"
+            elif command -v wget >/dev/null 2>&1; then
+                wget -qO- --timeout=4 "$reg_url" 2>/dev/null > "$dir/reg.json"
+                wget -qO- --timeout=5 "$rel_url" 2>/dev/null > "$dir/rel.json"
+                touch "$dir/store.fetched"
+            fi
+        fi
+    ) &
+    get_live_scripts > "$dir/live.tmp" && mv "$dir/live.tmp" "$dir/live"
+    get_draft_scripts > "$dir/drafts.tmp" && mv "$dir/drafts.tmp" "$dir/drafts"
+    wait
+}
+
+# begin_startup_notice readies the screen for an update message printed after
+# the splash: a clean page with the cursor showing.
+begin_startup_notice() {
+    [ -n "$STARTUP_PREFETCH" ] || return 0
+    [ "$STARTUP_NOTICE" -eq 1 ] && return 0
+    STARTUP_NOTICE=1
+    printf "%s" "$RESET"
+    tput clear 2>/dev/null
+    tput cnorm 2>/dev/null
+}
+
+splash_cleanup() {
+    local pid
+    for pid in $SPLASH_BG_PIDS; do
+        kill "$pid" 2>/dev/null
+    done
+    SPLASH_BG_PIDS=""
+    [ -n "$SPLASH_FRAMES_DIR" ] && rm -rf "$SPLASH_FRAMES_DIR"
+    SPLASH_FRAMES_DIR=""
+    [ -n "$STARTUP_PREFETCH" ] && rm -rf "$STARTUP_PREFETCH"
+    STARTUP_PREFETCH=""
+}
+
+# splash_title_still draws the name and tagline alone, centred (used on small
+# terminals, on the Linux console, and after a skip while loading finishes).
+splash_title_still() {
+    local status="$1"
+    local cols lines
+    cols=$(tput cols 2>/dev/null || echo 80)
+    lines=$(tput lines 2>/dev/null || echo 24)
+    local bg=$'\033[48;5;233m' name_c=$'\033[1;38;5;172m' tag_c=$'\033[38;5;187m' mute_c=$'\033[38;5;242m'
+    local name="L O C K E R   R O O M"
+    local tag="The official OrangeOS script manager"
+    [ "$cols" -lt $(( ${#name} + 2 )) ] && name="LOCKER ROOM"
+    [ "$cols" -lt $(( ${#tag} + 2 )) ] && tag="Official OrangeOS scripts"
+    local r
+    for ((r = 0; r < lines; r++)); do
+        tput cup "$r" 0
+        printf "%s%*s" "$bg" "$cols" ""
+    done
+    local mid=$(( lines / 2 - 1 ))
+    tput cup "$mid" $(( (cols - ${#name}) / 2 < 0 ? 0 : (cols - ${#name}) / 2 ))
+    printf "%s%s%s" "$bg$name_c" "$name" "$RESET"
+    tput cup $((mid + 2)) $(( (cols - ${#tag}) / 2 < 0 ? 0 : (cols - ${#tag}) / 2 ))
+    printf "%s%s%s" "$bg$tag_c" "$tag" "$RESET"
+    if [ -n "$status" ]; then
+        tput cup $((lines - 2)) $(( (cols - ${#status}) / 2 < 0 ? 0 : (cols - ${#status}) / 2 ))
+        printf "%s%s%s" "$bg$mute_c" "$status" "$RESET"
+    fi
+}
+
+# splash_wait_prefetch waits for the background loading, with a note on
+# screen if it is still running.
+splash_wait_prefetch() {
+    local pid="$1" shown=0
+    while kill -0 "$pid" 2>/dev/null; do
+        if [ "$shown" -eq 0 ]; then
+            local lines cols msg="Checking for updates..."
+            lines=$(tput lines 2>/dev/null || echo 24)
+            cols=$(tput cols 2>/dev/null || echo 80)
+            tput cup $((lines - 1)) $(( (cols - ${#msg}) / 2 < 0 ? 0 : (cols - ${#msg}) / 2 ))
+            printf "%s%s%s%s" $'\033[48;5;233m' "$C_MUTED" "$msg" "$RESET"
+            shown=1
+        fi
+        sleep 0.05
+    done
+    wait "$pid" 2>/dev/null
+}
+
+# The frame generator. Plain POSIX awk (mawk, gawk and busybox awk all run it),
+# run with LC_ALL=C so it works on bytes.
+read -r -d '' MYCELIUM_COURT_AWK <<'AWK'
+# Inputs (-v): W H TC FPS DUR OUT
+# Writes OUT/f0 .. OUT/fN (each a diff of escape sequences), then OUT/end.
+function rgb(r, g, b) { return int(r) * 65536 + int(g) * 256 + int(b) }
+function cr(c) { return int(c / 65536) }
+function cg(c) { return int(c / 256) % 256 }
+function cb(c) { return c % 256 }
+function mix(c1, c2, a) {
+    if (a <= 0) return c1
+    if (a >= 1) return c2
+    return rgb(cr(c1) + (cr(c2) - cr(c1)) * a, cg(c1) + (cg(c2) - cg(c1)) * a, cb(c1) + (cb(c2) - cb(c1)) * a)
+}
+function lum(c) { return 0.3 * cr(c) + 0.59 * cg(c) + 0.11 * cb(c) }
+function clamp(v, a, b) { return v < a ? a : (v > b ? b : v) }
+function frac(v) { return v - int(v) }
+function hash2(x, y) { return frac(sin(x * 12.9898 + y * 78.233) * 43758.5453 + 1000) }
+# Nearest colour from a warm, hand-picked part of the 256-colour table, so
+# 256-colour terminals keep the ochre, bone and gold instead of greys/pinks.
+function x256(c,   r, g, b, k, best, bd, d, q) {
+    if (c in X256) return X256[c]
+    r = cr(c); g = cg(c); b = cb(c); bd = -1
+    for (k = 1; k <= NWARM; k++) {
+        q = WARMC[k]
+        d = 3 * (r - cr(q)) ^ 2 + 4 * (g - cg(q)) ^ 2 + 2 * (b - cb(q)) ^ 2
+        if (bd < 0 || d < bd) { bd = d; best = WARMI[k] }
+    }
+    X256[c] = best
+    return best
+}
+function xcol(n,   lv) {
+    if (n >= 232) return rgb(8 + 10 * (n - 232), 8 + 10 * (n - 232), 8 + 10 * (n - 232))
+    n -= 16; split("0 95 135 175 215 255", lv, " ")
+    return rgb(lv[int(n / 36) + 1], lv[int(n / 6) % 6 + 1], lv[n % 6 + 1])
+}
+function sgr(fg, bg,   k) {
+    k = fg "," bg
+    if (!(k in SGRC)) {
+        if (TC) SGRC[k] = E "[0;38;2;" cr(fg) ";" cg(fg) ";" cb(fg) ";48;2;" cr(bg) ";" cg(bg) ";" cb(bg) "m"
+        else SGRC[k] = E "[0;38;5;" x256(fg) ";48;5;" x256(bg) "m"
+    }
+    return SGRC[k]
+}
+# Split a UTF-8 string into one cell per character.
+function uchars(s, arr,   n, i, b, len) {
+    n = 0; i = 1
+    while (i <= length(s)) {
+        b = ORD[substr(s, i, 1)]
+        len = b < 128 ? 1 : (b >= 240 ? 4 : (b >= 224 ? 3 : 2))
+        arr[++n] = substr(s, i, len)
+        i += len
+    }
+    return n
+}
+function addline(key, x, y, a) {
+    if (!(key in LA) || a < LA[key]) { LA[key] = a }
+}
+# Sample a straight court segment (feet) into braille pixels.
+function seg(x1, y1, x2, y2, dashed,   n, i, u, xf, yf, px, py, k) {
+    n = int(sqrt(((x2 - x1) * SX) ^ 2 + ((y2 - y1) * SY) ^ 2) * 3) + 2
+    for (i = 0; i <= n; i++) {
+        u = i / n
+        if (dashed && int(u * 9) % 2 == 1) continue
+        xf = x1 + (x2 - x1) * u; yf = y1 + (y2 - y1) * u
+        px = int(BX0 + xf * SX + 0.5 + 0.35 * sin(u * 7 + x1))
+        py = int(BY0 + 1 + yf * SY + 0.5)
+        if (px < 0 || px >= 2 * W || py > CBOT) continue
+        addline(px SUBSEP py, px, py, sqrt(xf * xf + yf * yf) + (hash2(px, py) - 0.5) * 0.8)
+    }
+}
+function arc(xc, yc, r, a1, a2, dashlo, dashhi,   n, i, a, xf, yf, px, py) {
+    n = int(r * (SX + SY) * (a2 - a1) * 2) + 4
+    for (i = 0; i <= n; i++) {
+        a = a1 + (a2 - a1) * i / n
+        if (dashhi > dashlo && a > dashlo && a < dashhi && int((a - dashlo) * 6) % 2 == 1) continue
+        xf = xc + r * cos(a); yf = yc + r * sin(a)
+        px = int(BX0 + xf * SX + 0.5 + 0.3 * sin(a * 5))
+        py = int(BY0 + 1 + yf * SY + 0.5)
+        if (px < 0 || px >= 2 * W || py <= BY0 || py > CBOT) continue
+        addline(px SUBSEP py, px, py, sqrt(xf * xf + yf * yf) + (hash2(px, py) - 0.5) * 0.8)
+    }
+}
+function bpix(x, y, col,   cx, cy, i, bit, l) {
+    if (x < 0 || y < 0) return
+    x = int(x); y = int(y)
+    if (x >= 2 * W || y >= 4 * H) return
+    cx = int(x / 2); cy = int(y / 4); i = cy * W + cx
+    bit = BIT[x % 2, y % 4]
+    if (!(i in BB)) { BB[i] = 0; BC[i] = col; BLM[i] = lum(col) }
+    if (int(BB[i] / bit) % 2 == 0) BB[i] += bit
+    l = lum(col)
+    if (l > BLM[i]) { BLM[i] = l; BC[i] = col }
+}
+# One basketball disk into the half-pixel map HP.
+function disk(cx, cy, rx, ry, th, alpha,   x, y, x0, x1, y0, y1, dx, dy, d, L, c, k, a, xs, sq, n) {
+    x0 = int(cx - rx - 1); x1 = int(cx + rx + 2)
+    y0 = int(cy - ry - 1); y1 = int(cy + ry + 2)
+    for (y = y0; y <= y1; y++) {
+        if (y < 0 || y >= 2 * H) continue
+        for (x = x0; x <= x1; x++) {
+            if (x < 0 || x >= W) continue
+            dx = (x - cx) / rx * R; dy = (y - cy) / ry * R
+            d = sqrt(dx * dx + dy * dy)
+            if (d > R + 0.45) continue
+            if (d > R - 0.8) {
+                c = INK
+            } else {
+                L = (-dx * 0.45 - dy * 0.8) / R
+                c = OCHRE
+                if (L > 0.25) c = mix(OCHRE, PALEGOLD, (L - 0.25) * 1.4)
+                if (L < -0.05) c = mix(OCHRE, BURNT, (-L - 0.05) * 1.5)
+                n = (hash2(int(dx * 2), int(dy * 2)) - 0.5) * 0.18
+                c = n > 0 ? mix(c, PALEGOLD, n) : mix(c, BURNT, -n)
+                sq = 1 - (dy / R) ^ 2; if (sq < 0) sq = 0
+                for (k = 0; k < 4; k++) {
+                    a = th + k * 1.5708
+                    if (cos(a) <= 0.05) continue
+                    xs = R * sin(a) * sqrt(sq)
+                    if ((xs - dx) ^ 2 < 0.3) { c = mix(c, INK, 0.85); break }
+                }
+                if (dy * dy < 0.25) c = mix(c, INK, 0.85)
+            }
+            if (alpha < 1) {
+                if ((x SUBSEP y) in HP) continue
+                c = mix(BG, mix(c, BURNT, 0.5), alpha)
+            }
+            HP[x, y] = c
+        }
+    }
+}
+function ease_out(u) { u = clamp(u, 0, 1); return 1 - (1 - u) ^ 3 }
+function render(t,   i, k, p, pt, a, col, x, y, c, r, top, bot, G, d, pulse, f, base, sq, cy, rx, ry, th, u, gw, n, ch, bri, tn) {
+    split("", BB); split("", BC); split("", BLM); split("", HP)
+    for (i = 0; i < W * H; i++) { CH[i] = " "; FG[i] = BG; BGC[i] = BG }
+
+    # Growth front (feet) and wave front
+    G = t < 1.4 ? -1 : 31.5 * ease_out((t - 1.4) / 1.2)
+    gw = (t - 2.6) / 0.7 * 36
+
+    # Baseline: bone ink, impact pulse travels out along it, wave brightens it.
+    for (k = 0; k < NBL; k++) {
+        x = BLX[k]; y = BLY[k]
+        d = (x - BX0) / SX; if (d < 0) d = -d
+        col = mix(BG, BONE_DIM, BLI[k])
+        if (t >= 1.0 && t < 1.8) {
+            u = (t - 1.0) / 0.4
+            pulse = exp(-((d - u * 30) ^ 2) / 18) * (1 - (t - 1.0) / 0.8)
+            if (d < 4) pulse += (1 - (t - 1.0) / 0.8) * 0.8
+            col = mix(col, GLOW, clamp(pulse, 0, 1))
+        }
+        if (t >= 2.6) {
+            col = mix(col, mix(BONE_DIM, CREAM, 0.35), clamp((t - 2.6) / 0.7, 0, 1))
+            col = mix(col, GLOW, exp(-((d - gw) ^ 2) / 10) * 0.8)
+        }
+        bpix(x, y, col)
+    }
+
+    # Impact splash: a few droplets of light thrown up and out.
+    if (t >= 1.0 && t < 1.45) {
+        u = t - 1.0
+        for (k = 0; k < NSP; k++) {
+            x = BX0 + SPVX[k] * u
+            y = BY0 - 1 + SPVY[k] * u + 260 * u * u
+            if (y < BY0) bpix(x, y, mix(GLOW, BG, u / 0.45))
+        }
+    }
+
+    if (G >= 0) {
+        # Court lines lock in behind the front.
+        for (k in LA) {
+            a = LA[k]
+            if (a > G) continue
+            split(k, p, SUBSEP)
+            d = G - a
+            if (t < 2.6 && d < 1.6) col = mix(BONE, TIP, 1 - d / 1.6)
+            else col = BONE
+            if (t >= 2.6) {
+                col = mix(BONE, CREAM, clamp((t - 2.6) / 0.7, 0, 1))
+                col = mix(col, GLOW, exp(-((a - gw) ^ 2) / 8))
+            }
+            bpix(p[1], p[2], col)
+        }
+        # Mycelium hyphae: run slightly ahead of the court, then sink back.
+        split("", LC); for (i in BB) LC[i] = 1
+        f = 1; if (t > 2.2) f = 1 - 0.8 * clamp((t - 2.2) / 0.8, 0, 1)
+        for (k in HA) {
+            a = HA[k]
+            if (a > G * 1.12) continue
+            split(k, p, SUBSEP)
+            d = G * 1.12 - a
+            col = d < 1.2 ? mix(HYPHA, BONE, 1 - d / 1.2) : HYPHA
+            col = mix(BG, col, f * (0.8 + 0.2 * sin(t * 11 + hash2(p[1], p[2]) * 6)))
+            if ((int(p[2] / 4) * W + int(p[1] / 2)) in LC) continue
+            bpix(p[1], p[2], col)
+        }
+    }
+
+    for (i in BB) { CH[i] = BRL[BB[i]]; FG[i] = BC[i] }
+
+    # Nodes flare at intersections, then settle into a steady glow.
+    if (t >= 2.6) {
+        for (k = 0; k < NN; k++) {
+            tn = 2.6 + 0.3 * NDIST[k] / 29.5
+            if (t < tn) continue
+            i = NROW[k] * W + NCOL[k]
+            u = t - tn
+            if (u < 0.16) { ch = STAR; col = mix(GLOW, NODEC, u / 0.16) }
+            else { ch = DOT; col = mix(NODEC, CREAM, 0.15 + 0.15 * sin((t - tn) * 6)) }
+            CH[i] = ch; FG[i] = col
+        }
+    }
+
+    # Ball: falls (0-1.0s), squashes onto the baseline (1.0-1.4s), rests.
+    if (t < 1.0) {
+        u = t / 1.0
+        cy = YSTART + (YREST - YSTART) * u * u
+        th = 0.4 + t * 2.4
+        for (k = 2; k >= 1; k--) {
+            pt = t - k * 0.05
+            if (pt < 0) continue
+            y = YSTART + (YREST - YSTART) * pt * pt
+            disk(BCX, y, R, R, 0, 0.3 / k)
+        }
+        rx = R; ry = R
+    } else {
+        u = t - 1.0
+        sq = 0.26 * exp(-7 * u) * (1 - exp(-45 * u))
+        rx = R * (1 + sq); ry = R * (1 - sq)
+        cy = YREST + R - ry
+        th = 0.4 + 2.4 + 1.2 * (1 - exp(-3 * u))
+    }
+    split("", TMP)
+    disk(BCX, cy, rx, ry, th, 1)
+    for (k in HP) {
+        split(k, p, SUBSEP)
+        TMP[int(p[2] / 2) * W + p[1]] = 1
+    }
+    for (i in TMP) {
+        x = i % W; r = int(i / W)
+        top = ((x SUBSEP (2 * r)) in HP) ? HP[x, 2 * r] : -1
+        bot = ((x SUBSEP (2 * r + 1)) in HP) ? HP[x, 2 * r + 1] : -1
+        if (top < 0) { CH[i] = LOWHALF; FG[i] = bot; BGC[i] = BG }
+        else { CH[i] = UPHALF; FG[i] = top; BGC[i] = bot < 0 ? BG : bot }
+    }
+
+    # Title and tagline fade in over the last beat.
+    if (t >= 2.75) {
+        a = clamp((t - 2.75) / 0.45, 0, 1)
+        for (k = 1; k <= NT1; k++) if (T1[k] != " ") { i = TROW * W + TCOL + k - 1; CH[i] = T1[k]; FG[i] = mix(BG, TITLE1, a) }
+        for (k = 1; k <= NT2; k++) if (T2[k] != " ") { i = (TROW + 1) * W + TCOL + k - 1; CH[i] = T2[k]; FG[i] = mix(BG, TITLE2, a) }
+        a = clamp((t - 2.95) / 0.45, 0, 1)
+        for (k = 1; k <= NTG; k++) if (TG[k] != " ") { i = GROW * W + GCOL + k - 1; CH[i] = TG[k]; FG[i] = mix(BG, TAGC, a) }
+    }
+}
+function emit(fr,   r, c, i, key, out, last, lf, fn) {
+    out = ""; lf = ""
+    for (r = 0; r < H; r++) {
+        last = -2
+        for (c = 0; c < W; c++) {
+            if (r == H - 1 && c == W - 1) continue
+            i = r * W + c
+            key = CH[i] "|" FG[i] "|" BGC[i]
+            if (key == PREV[i]) continue
+            PREV[i] = key
+            if (c != last + 1) out = out E "[" (r + 1) ";" (c + 1) "H"
+            if (FG[i] "," BGC[i] != lf) { out = out sgr(FG[i], BGC[i]); lf = FG[i] "," BGC[i] }
+            out = out CH[i]
+            last = c
+        }
+    }
+    fn = OUT "/f" fr
+    printf "%s", out > fn
+    close(fn)
+}
+BEGIN {
+    E = "\033"
+    for (i = 1; i < 256; i++) ORD[sprintf("%c", i)] = i
+    BIT[0, 0] = 1; BIT[0, 1] = 2; BIT[0, 2] = 4; BIT[1, 0] = 8
+    BIT[1, 1] = 16; BIT[1, 2] = 32; BIT[0, 3] = 64; BIT[1, 3] = 128
+    for (i = 0; i < 256; i++) BRL[i] = sprintf("%c%c%c", 226, 160 + int(i / 64), 128 + i % 64)
+    UPHALF = "▀"; LOWHALF = "▄"
+    STAR = "✦"; DOT = "•"
+
+    NWARM = split("233 234 235 236 237 238 239 240 241 242 243 244 245 246 247 248 249 250 251 252 253 254 255 58 94 100 101 130 136 137 143 144 166 172 178 179 180 186 187 202 208 214 215 220 221 222 223 228 229 230", WARMI, " ")
+    for (k = 1; k <= NWARM; k++) WARMC[k] = xcol(WARMI[k] + 0)
+    BG = rgb(24, 16, 11)          # espresso black
+    INK = rgb(58, 30, 16)         # ink outline
+    OCHRE = rgb(206, 134, 52)
+    BURNT = rgb(170, 70, 24)
+    PALEGOLD = rgb(240, 202, 120)
+    BONE = rgb(226, 216, 194)
+    BONE_DIM = rgb(150, 136, 112)
+    HYPHA = rgb(104, 90, 70)
+    TIP = rgb(255, 244, 214)
+    CREAM = rgb(236, 206, 140)
+    GLOW = rgb(255, 232, 160)
+    NODEC = rgb(246, 196, 92)
+    TITLE1 = rgb(222, 150, 62)
+    TITLE2 = rgb(190, 92, 34)
+    TAGC = rgb(206, 194, 170)
+
+    # Layout: title block at the bottom, ball above a baseline, court below it.
+    {
+        T1S = "█   █▀█ █▀▀ █▄▀ █▀▀ █▀█   █▀█ █▀█ █▀█ █▀▄▀█"
+        T2S = "█▄▄ █▄█ █▄▄ █ █ ██▄ █▀▄   █▀▄ █▄█ █▄█ █ ▀ █"
+    }
+    NT1 = uchars(T1S, T1); NT2 = uchars(T2S, T2)
+    if (NT1 + 4 > W) {
+        split("", T1); split("", T2)
+        T1S = W >= 25 ? "L O C K E R   R O O M" : "LOCKER ROOM"
+        NT1 = uchars(T1S, T1); NT2 = 0
+    }
+    TCOL = int((W - NT1) / 2)
+    TGS = "The official OrangeOS script manager"
+    if (W < length(TGS) + 2) TGS = "Official OrangeOS scripts"
+    NTG = uchars(TGS, TG); GCOL = int((W - NTG) / 2)
+
+    TALL = NT2 > 0 ? 4 : 3                   # title block rows
+    BOTROW = H - 2 - TALL                    # last row the court may use
+    B = int(H * 0.30); if (B < 5) B = 5      # baseline row
+    BY0 = 4 * B
+    CBOT = BOTROW * 4 + 3
+    S = (CBOT - BY0 - 2) / 29.6
+    WS = (W - 3) / 25.5
+    if (S > WS) S = WS
+    SY = S; SX = S * 1.3; if (SX > WS) SX = WS
+    # Title sits just under the court; spare rows centre the whole scene.
+    TROW = int((BY0 + 2 + 29.6 * SY) / 4) + 2
+    spare = (H - 1) - (TROW + TALL)
+    if (spare > 1) { B += int(spare / 2); TROW += int(spare / 2) }
+    BY0 = 4 * B
+    CBOT = (TROW - 1) * 4 - 1
+    GROW = TROW + TALL - 1
+    BX0 = W - 0.5
+    R = W / 14; if (R > B * 0.62) R = B * 0.62; if (R > 6) R = 6; if (R < 2.6) R = 2.6
+    BCX = (W - 1) / 2
+    YREST = 2 * B - 0.55 - R
+    YSTART = -R - 2
+
+    # Baseline pixels with a hand-drawn waver and tapered ends.
+    NBL = 0
+    for (x = 2; x < 2 * W - 2; x++) {
+        y = BY0 + ((0.5 * sin(x * 0.19) + 0.4 * sin(x * 0.071 + 1.3)) > 0.62 ? 1 : 0)
+        e = x < 2 * W - 1 - x ? x : 2 * W - 1 - x
+        BLX[NBL] = x; BLY[NBL] = y; BLI[NBL] = clamp(e / 10, 0.25, 1); NBL++
+    }
+
+    # Court geometry in feet: baseline at y=0, hoop at y=5.25.
+    seg(-8, 0, -8, 19, 0); seg(8, 0, 8, 19, 0); seg(-8, 19, 8, 19, 0)
+    arc(0, 19, 6, 0, 3.14159, 0, 0)
+    arc(0, 19, 6, 3.14159, 6.28318, 3.14159, 6.28318)
+    seg(-22, 0, -22, 14.2, 0); seg(22, 0, 22, 14.2, 0)
+    arc(0, 5.25, 23.75, 0.3878, 3.14159 - 0.3878, 0, 0)
+
+    # Intersection nodes (feet) -> cells
+    split("-8 0 8 0 -22 0 22 0 -8 19 8 19 -6 19 6 19 -22 14.2 22 14.2 0 13 0 25 0 29", nd, " ")
+    NN = 0
+    for (k = 1; k < 26; k += 2) {
+        px = BX0 + nd[k] * SX; py = BY0 + 1 + nd[k + 1] * SY
+        if (py > CBOT) continue
+        NCOL[NN] = int(px / 2); NROW[NN] = int(py / 4); NDIST[NN] = sqrt(nd[k] ^ 2 + nd[k + 1] ^ 2); NN++
+    }
+
+    # Mycelium hyphae: random walks fanning down from the contact point.
+    srand(11)
+    nh = int(W / 7); if (nh < 7) nh = 7; if (nh > 14) nh = 14
+    q = 0
+    for (k = 0; k < nh; k++) {
+        QX[q] = BX0 + (rand() - 0.5) * R * 2; QY[q] = BY0 + 1
+        QA[q] = 1.5708 + ((k + 0.5) / nh - 0.5) * 2.7 + (rand() - 0.5) * 0.2
+        QL[q] = (0.55 + rand() * 0.5) * 30 * SY; q++
+    }
+    for (j = 0; j < q && j < 40; j++) {
+        x = QX[j]; y = QY[j]; a = QA[j]; len = QL[j]
+        for (st = 0; st < len; st += 0.7) {
+            a += (rand() - 0.5) * 0.32 + (1.5708 - a) * 0.008
+            x += cos(a) * 0.7; y += sin(a) * 0.7
+            if (y <= BY0 + 1 || y > CBOT || x < 1 || x > 2 * W - 2) break
+            px = int(x + 0.5); py = int(y + 0.5)
+            d = sqrt(((px - BX0) / SX) ^ 2 + ((py - BY0) / SY) ^ 2)
+            kk = px SUBSEP py
+            if (!(kk in HA) || d < HA[kk]) HA[kk] = d
+            if (st > 4 && rand() < 0.025 && q < 40) { QX[q] = x; QY[q] = y; QA[q] = a + (rand() < 0.5 ? -0.6 : 0.6); QL[q] = (len - st) * 0.45; q++ }
+        }
+    }
+
+    # Impact droplets
+    NSP = 9
+    for (k = 0; k < NSP; k++) { SPVX[k] = (rand() - 0.5) * 2 * (R * 2 + 6) * 6; SPVY[k] = -(30 + rand() * 40) }
+
+    nf = int(DUR * FPS + 0.5)
+    for (fr = 0; fr <= nf; fr++) { render(fr / FPS); emit(fr) }
+    printf "" > (OUT "/end"); close(OUT "/end")
+}
+AWK
+
+play_startup_splash() {
+    [ -t 0 ] && [ -t 1 ] || return 1
+    local mode
+    mode=$(splash_mode)
+    [ "$mode" = "none" ] && return 1
+
+    enter_tui
+    STARTUP_PREFETCH=$(mktemp -d "${TMPDIR:-/tmp}/locker-room.XXXXXX") || { STARTUP_PREFETCH=""; return 1; }
+    startup_prefetch "$STARTUP_PREFETCH" >/dev/null 2>&1 &
+    local prefetch_pid=$!
+    SPLASH_BG_PIDS="$prefetch_pid"
+
+    local key
+    if [ "$mode" = "compact" ]; then
+        splash_title_still ""
+        read -rsn1 -t 1.2 key </dev/tty
+    else
+        local cols lines tc=0
+        cols=$(tput cols 2>/dev/null || echo 80)
+        lines=$(tput lines 2>/dev/null || echo 24)
+        case "${COLORTERM:-}" in truecolor|24bit) tc=1 ;; esac
+        [ -n "${TERMUX_VERSION:-}" ] && tc=1
+        SPLASH_FRAMES_DIR=$(mktemp -d "${TMPDIR:-/tmp}/mycelium-court.XXXXXX") || SPLASH_FRAMES_DIR=""
+        if [ -n "$SPLASH_FRAMES_DIR" ]; then
+            local frames="$SPLASH_FRAMES_DIR" fps=20
+            LC_ALL=C awk -v W="$cols" -v H="$lines" -v TC="$tc" -v FPS="$fps" -v DUR=3.5 \
+                -v OUT="$frames" "$MYCELIUM_COURT_AWK" </dev/null >/dev/null 2>&1 &
+            local awk_pid=$!
+            SPLASH_BG_PIDS="$prefetch_pid $awk_pid"
+
+            local i=0 skipped=0 ready start=0 now due wait_us frame
+            [ -n "${EPOCHREALTIME:-}" ] && start=${EPOCHREALTIME/[.,]/}
+            while :; do
+                # Wait for frame i to be complete (frame i+1 begun, or the end).
+                ready=0
+                while :; do
+                    if [ -e "$frames/f$((i + 1))" ] || [ -e "$frames/end" ]; then
+                        ready=1
+                        break
+                    fi
+                    kill -0 "$awk_pid" 2>/dev/null || break
+                    if IFS= read -rsn1 -t 0.01 key </dev/tty; then skipped=1; break; fi
+                done
+                [ "$skipped" -eq 1 ] && break
+                [ "$ready" -eq 1 ] && [ -e "$frames/f$i" ] || break
+
+                # Hold each frame to its own moment on the 3.5 s clock.
+                if [ "$start" -gt 0 ]; then
+                    now=${EPOCHREALTIME/[.,]/}
+                    due=$(( start + i * 1000000 / fps ))
+                    wait_us=$(( due - now ))
+                else
+                    wait_us=$(( 1000000 / fps ))
+                fi
+                if [ "$wait_us" -gt 0 ]; then
+                    local wait_s
+                    printf -v wait_s "%d.%06d" $(( wait_us / 1000000 )) $(( wait_us % 1000000 ))
+                    if IFS= read -rsn1 -t "$wait_s" key </dev/tty; then skipped=1; break; fi
+                fi
+
+                frame=""
+                IFS= read -r -d '' frame < "$frames/f$i"
+                printf "%s" "$frame"
+                i=$((i + 1))
+                [ -e "$frames/end" ] && [ ! -e "$frames/f$i" ] && break
+            done
+            kill "$awk_pid" 2>/dev/null
+            wait "$awk_pid" 2>/dev/null
+            rm -rf "$frames"
+            SPLASH_FRAMES_DIR=""
+            printf "%s" "$RESET"
+            [ "$skipped" -eq 1 ] && splash_title_still ""
+        else
+            splash_title_still ""
+            read -rsn1 -t 1.2 key </dev/tty
+        fi
+    fi
+
+    splash_wait_prefetch "$prefetch_pid"
+    SPLASH_BG_PIDS=""
+    # Drop the rest of a skip key (arrow keys send several bytes).
+    while IFS= read -rsn1 -t 0.02 key </dev/tty; do :; done
+    printf "%s" "$RESET"
+    return 0
+}
+
+if play_startup_splash; then
+    check_for_updates "$@"
+    check_store_updates
+    if [ "$STARTUP_NOTICE" -eq 1 ]; then
+        sleep 1.5
+        tput civis 2>/dev/null
+    fi
+else
+    check_for_updates "$@"
+    check_store_updates
+fi
 refresh_doc_cache
 enter_tui
 
 while true; do
-    mapfile -t live_list < <(get_live_scripts)
-    mapfile -t draft_list < <(get_draft_scripts)
+    if [ -n "$STARTUP_PREFETCH" ] && [ -f "$STARTUP_PREFETCH/live" ] && [ -f "$STARTUP_PREFETCH/drafts" ]; then
+        # Loaded in the background while the splash played.
+        mapfile -t live_list < "$STARTUP_PREFETCH/live"
+        mapfile -t draft_list < "$STARTUP_PREFETCH/drafts"
+    else
+        mapfile -t live_list < <(get_live_scripts)
+        mapfile -t draft_list < <(get_draft_scripts)
+    fi
+    [ -n "$STARTUP_PREFETCH" ] && splash_cleanup
 
     live_count=${#live_list[@]}
     draft_count=${#draft_list[@]}
