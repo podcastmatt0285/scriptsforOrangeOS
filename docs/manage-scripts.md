@@ -1,6 +1,14 @@
 # `manage-scripts`
 
-Full-screen interactive terminal dashboard for discovering, running, editing, and generating reusable custom Bash scripts.
+Full-screen interactive terminal dashboard for discovering, running, editing, and generating reusable custom Bash scripts. On screen it is called **Locker Room**, the official OrangeOS script manager (the command, package and file names stay `manage-scripts`).
+
+## Startup Splash (Mycelium Court)
+
+When `manage-scripts` starts in a terminal, it plays a 3.5 second animation while it checks for updates in the background: a basketball drops onto the baseline, roots grow out of the impact into the half-court lines, the intersections glow, and the Locker Room name appears. Press any key to skip it.
+
+- Terminals narrower than 36 columns or shorter than 16 rows, and the Linux text console, get a still title card instead.
+- Truecolor is used when `COLORTERM` says so or on Termux; other terminals get a warm 256-colour palette.
+- There is no splash when output is not a terminal (pipes, scripts).
 
 ## Overview
 
