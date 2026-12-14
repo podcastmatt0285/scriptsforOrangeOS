@@ -153,4 +153,7 @@ jobs:
           tag_name: ${{ steps.resolve.outputs.tag_name }}
           name: ${{ steps.resolve.outputs.script_name }} v${{ steps.resolve.outputs.version }}
           files: ${{ steps.build.outputs.files }}
+          # The OrangeOS package release (v* tags) stays "latest", since
+          # manage-scripts and the Termux install read the .deb from it.
+          make_latest: "false"
           generate_release_notes: true
