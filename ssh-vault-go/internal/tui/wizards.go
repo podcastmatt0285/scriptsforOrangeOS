@@ -20,12 +20,12 @@ import (
 
 	"github.com/podcastmatt0285/scriptsforOrangeOS/ssh-vault-go/internal/catalog"
 	"github.com/podcastmatt0285/scriptsforOrangeOS/ssh-vault-go/internal/config"
-	"github.com/podcastmatt0285/scriptsforOrangeOS/ssh-vault-go/internal/core"
 	"github.com/podcastmatt0285/scriptsforOrangeOS/ssh-vault-go/internal/seclog"
 	"github.com/podcastmatt0285/scriptsforOrangeOS/ssh-vault-go/internal/sshx"
 	"github.com/podcastmatt0285/scriptsforOrangeOS/ssh-vault-go/internal/telemetry"
 	"github.com/podcastmatt0285/scriptsforOrangeOS/ssh-vault-go/internal/theme"
 	"github.com/podcastmatt0285/scriptsforOrangeOS/ssh-vault-go/internal/v512"
+	"github.com/podcastmatt0285/scriptsforOrangeOS/ssh-vault-go/internal/vault"
 )
 
 var reNumber = regexp.MustCompile(`^[0-9]+$`)
@@ -54,7 +54,7 @@ func (m *Model) connectHost(c *Console) {
 		"Type the host as user@host, for example user@192.168.1.20.",
 		"Press Enter on each question to keep the default in [brackets].",
 		"First time with this host? Press p on the dashboard first.")
-	peers := config.LoadPeers(e.P.SavedPeers)
+	peers := e.Peers()
 	if len(peers) > 0 {
 		c.Line("\n%sSaved Host Profiles (enter # to quick-connect, or type new user@host):%s", c.T.Accent, theme.Reset)
 		for i, p := range peers {
@@ -100,9 +100,9 @@ func (m *Model) connectHost(c *Console) {
 			c.Err("✗ That host or one of the port numbers isn't valid.")
 			return
 		}
-		pass := c.Secret("Postgres Password (optional, saved to chmod 600 pgpass)")
+		pass := c.Secret("Postgres Password (optional, kept inside the locked vault)")
 		if pass != "" && !e.DryRun {
-			if err := config.SavePgpass(e.P.Pgpass, "127.0.0.1", p.LocalPort, p.DBName, p.DBUser, pass); err != nil {
+			if err := e.SetPGPassword("127.0.0.1", p.LocalPort, p.DBName, p.DBUser, pass); err != nil {
 				c.Err("✗ Could not save the password: %v", err)
 			}
 		}
@@ -116,13 +116,13 @@ func (m *Model) connectHost(c *Console) {
 	}
 
 	e.S.PGUser, e.S.PGName = p.DBUser, p.DBName
-	_ = e.SaveProfile()
+	_ = e.SaveSettings()
 
 	// Switching hosts: end the old tunnel first (bash left it running).
 	if e.Tunnel.Sock != "" && !e.DryRun {
 		e.CloseTunnel()
 	}
-	opts := sshx.Options{KnownHosts: e.P.KnownHosts, KeyPath: e.P.SSHKey, Port: p.SSHPort}
+	opts := sshx.Options{KnownHosts: e.P.KnownHosts, KeyPath: e.P.RunSSHKey, Port: p.SSHPort}
 	cmd, sock := sshx.OpenCommand(e.P.DataDir, opts, p.Target, p.LocalPort, p.RemotePG)
 	if e.DryRun {
 		dryRun(c, "%s", strings.Join(cmd.Args, " "))
@@ -137,8 +137,8 @@ func (m *Model) connectHost(c *Console) {
 		return
 	}
 	e.Tunnel = sshx.Tunnel{Sock: sock, Target: p.Target, SSHPort: p.SSHPort, LocalPort: p.LocalPort, Label: p.Label}
-	if !config.HasPeer(e.P.SavedPeers, p) {
-		_ = config.AppendPeer(e.P.SavedPeers, p)
+	if err := e.AddPeer(p); err != nil {
+		c.Warn("! Could not save the host profile: %v", err)
 	}
 	e.Security("TUNNEL", fmt.Sprintf("Connected encrypted tunnel to %s (%s:%s) on 127.0.0.1:%s", p.Label, p.Target, p.SSHPort, p.LocalPort))
 	c.OK("✓ Encrypted Tunnel Active: %s (%s:%s)", p.Label, p.Target, p.SSHPort)
@@ -146,7 +146,7 @@ func (m *Model) connectHost(c *Console) {
 	if (catalog.DB{URI: e.ActivePGURI()}).Ping(bg()) {
 		c.OK("✓ Postgres Database Verified ONLINE!")
 	} else {
-		c.Warn("! Tunnel is up, but Postgres did not respond yet (check remote DB/pgpass).")
+		c.Warn("! Tunnel is up, but Postgres did not respond yet (check the remote DB and its password).")
 	}
 	c.Hint("", "Connected. The link stays open until you close it or quit.",
 		"Next: desk 1 for files, desk 2 for the host's command line.")
@@ -163,7 +163,7 @@ func (m *Model) pushKey(c *Console) {
 		"It asks for the host's normal login password one time.",
 		"If it asks 'Are you sure you want to continue connecting',",
 		"type yes. That only happens the first time.", "")
-	c.Line("%sYour Client Ed25519 Public Key (%s):%s", c.T.Accent, e.P.SSHPubKey, theme.Reset)
+	c.Line("%sYour Client Ed25519 Public Key (kept in the vault):%s", c.T.Accent, theme.Reset)
 	pub := e.PubKey()
 	if pub == "" {
 		c.Err("✗ No public key found.\n")
@@ -187,7 +187,7 @@ func (m *Model) pushKey(c *Console) {
 		c.Err("✗ That host or port isn't valid.")
 		return
 	}
-	cmd := sshx.PushKeyCommand(e.P.KnownHosts, e.P.SSHPubKey, pub, port, target)
+	cmd := sshx.PushKeyCommand(e.P.KnownHosts, e.P.RunSSHPub, pub, port, target)
 	if e.DryRun {
 		dryRun(c, "%s", strings.Join(cmd.Args, " "))
 	} else if err := c.RunCmd(cmd); err == nil {
@@ -199,55 +199,201 @@ func (m *Model) pushKey(c *Console) {
 	c.Hint("", "If that worked, press c on the dashboard to connect.")
 }
 
-func (m *Model) vaultPairing(c *Console) {
+// askSealPass asks for a .v512 sealing passphrase twice. ok is false when
+// the person gives up or the two don't match.
+func askSealPass(c *Console) ([]byte, bool) {
+	for i := 0; i < 3; i++ {
+		p1 := c.Secret(fmt.Sprintf("Sealing passphrase (at least %d characters)", v512.MinSealPass))
+		if p1 == "" {
+			return nil, false
+		}
+		if len(p1) < v512.MinSealPass {
+			c.Err("✗ Too short. Use at least %d characters.", v512.MinSealPass)
+			continue
+		}
+		if p2 := c.Secret("Type it again"); p2 != p1 {
+			c.Err("✗ The two didn't match. Try again.")
+			continue
+		}
+		return []byte(p1), true
+	}
+	return nil, false
+}
+
+// openV512 opens a .v512 file of either kind into out: old bash files with
+// the keys moved in by Migrate my vault, new ones with their passphrase.
+func (m *Model) openV512(c *Console, in, out string) bool {
 	e := m.env
-	heading(c, c.T.Primary, "◈ VAULT 512 SYMMETRIC KEY PAIRING (HOST <-> CLIENT)", false)
-	c.Mute("Host and Client must share the same 512-bit key epoch to encrypt/decrypt .v512 files.\n")
-	c.Hint("Only needed if you'll share .v512 encrypted files.",
-		"Not needed for connecting, remote shell or plain files.",
-		"Step 1, on the HOST: open this screen, press e, copy the line.",
-		"Step 2, on the CLIENT: open this screen, press i, paste it.", "")
-	c.Line("[e] Export Host Vault Key Bundle (run on Host, copy to Client)")
-	c.Line("[i] Import Host Vault Key Bundle (run on Client, paste from Host)")
+	switch v512.Format(in) {
+	case 1:
+		if !e.HasLegacyKeys() {
+			c.Err("✗ This is an old bash-version .v512 file, and this device has no old keys.")
+			c.Mute("Open it on the device that made it, or run Migrate my vault there first.")
+			return false
+		}
+		if err := v512.OpenAny(in, out, nil, e.LegacyKeys()); err != nil {
+			c.Err("✗ Could not open it: %v", err)
+			return false
+		}
+		return true
+	case 2:
+		for i := 0; i < 3; i++ {
+			pw := c.Secret("Passphrase for " + filepath.Base(in))
+			if pw == "" {
+				return false
+			}
+			c.Mute("Checking…")
+			err := v512.Open(in, out, []byte(pw))
+			if err == nil {
+				return true
+			}
+			if !errors.Is(err, v512.ErrWrongPass) {
+				c.Err("✗ Could not open it: %v", err)
+				return false
+			}
+			c.Err("✗ Wrong passphrase, or the file was changed.")
+		}
+		return false
+	}
+	c.Err("✗ That is not a .v512 file.")
+	return false
+}
+
+// v512Files replaces the bash Pair Vault 512 screen. Files are now sealed
+// with a passphrase chosen at sealing time, so there is no key to pair.
+func (m *Model) v512Files(c *Console) {
+	e := m.env
+	heading(c, c.T.Primary, "◈ .V512 SEALED FILES (SEAL / OPEN / RE-SEAL OLD)", false)
+	c.Mute("Each .v512 file is sealed with its own passphrase. There is no key to pair.\n")
+	c.Hint("s seals a file. Give the passphrase to the other person some",
+		"other way than the file itself (say it, or a different app).",
+		"o opens a .v512 file. r turns old bash-version .v512 files into",
+		"new ones, so they no longer need the old keys.", "")
+	c.Line("[s] Seal a file with a passphrase")
+	c.Line("[o] Open a .v512 file")
+	c.Line("[r] Re-seal old bash-version .v512 files")
 	c.Line("[q] Back")
 	ch := c.Key()
 	c.Out("\n")
 	switch ch {
-	case "e", "E":
-		bundle, err := e.Keys.ExportBundle()
-		if err != nil {
-			c.Err("✗ %v", err)
+	case "s", "S":
+		in := strings.TrimSpace(c.Prompt("File to seal", ""))
+		fi, err := os.Stat(in)
+		if in == "" || err != nil || !fi.Mode().IsRegular() {
+			c.Err("✗ That file doesn't exist.")
 			return
 		}
-		c.Line("\n%sCopy this single-line bundle to your Client device:%s\n", c.T.Accent, theme.Reset)
-		c.Line("%s%s%s\n", theme.White, bundle, theme.Reset)
-		if where := core.Clipboard(bundle); where != "" {
-			c.OK("✓ Copied to %s clipboard.", where)
-		}
-		c.Hint("", "Next: on the client, open Pair Vault 512, press i, paste this.",
-			"Keep this line private: it opens your .v512 files.")
-	case "i", "I":
-		c.Hint("Paste the line the host showed when you pressed e there.",
-			"This replaces this device's file key. The old one is archived.")
-		pasted := c.Prompt("Paste VAULT512_BUNDLE string", "")
-		if pasted == "" {
+		out := in + ".v512"
+		if _, err := os.Stat(out); err == nil {
+			c.Err("✗ %s already exists.", out)
 			return
 		}
-		b, err := v512.ParseBundle(pasted)
-		if err != nil {
-			c.Err("✗ %v", err)
+		pw, ok := askSealPass(c)
+		if !ok {
 			return
 		}
 		if e.DryRun {
-			dryRun(c, "Would import Host Vault Key Epoch #%s (%s)", b.Epoch, b.Check)
+			dryRun(c, "Would seal %s -> %s", in, out)
 			return
 		}
-		if err := e.Keys.ImportBundle(b); err != nil {
-			c.Err("✗ %v", err)
+		c.Mute("Sealing…")
+		if err := v512.Seal(in, out, pw); err != nil {
+			c.Err("✗ Sealing failed: %v", err)
 			return
 		}
-		e.Security("PAIRING", fmt.Sprintf("Imported Host Vault 512 Key Bundle Epoch #%s (%s)", b.Epoch, e.Keys.MasterFP()))
-		c.OK("✓ Host Vault Key Bundle Imported! Active Epoch #%s (%s)", b.Epoch, e.Keys.MasterFP())
+		e.Security("SEAL", "Sealed "+filepath.Base(out))
+		c.OK("✓ Sealed -> %s", out)
+		c.Hint("", "The original file is still there. Delete it yourself if you",
+			"only want the sealed copy.")
+	case "o", "O":
+		in := strings.TrimSpace(c.Prompt("The .v512 file to open", ""))
+		if _, err := os.Stat(in); in == "" || err != nil {
+			c.Err("✗ That file doesn't exist.")
+			return
+		}
+		out := strings.TrimSuffix(in, ".v512")
+		if out == in {
+			out = in + ".opened"
+		}
+		if _, err := os.Stat(out); err == nil {
+			out = strings.TrimSpace(c.Prompt(filepath.Base(out)+" exists. Save the opened file as", out+".opened"))
+			if _, err := os.Stat(out); out == "" || err == nil {
+				c.Err("✗ Not overwriting an existing file.")
+				return
+			}
+		}
+		if e.DryRun {
+			dryRun(c, "Would open %s -> %s", in, out)
+			return
+		}
+		if m.openV512(c, in, out) {
+			c.OK("✓ Opened -> %s", out)
+		}
+	case "r", "R":
+		m.resealOld(c)
+	}
+}
+
+// resealOld turns bash-version .v512 files into new ones (security item 7).
+func (m *Model) resealOld(c *Console) {
+	e := m.env
+	heading(c, c.T.Primary, "◈ RE-SEAL OLD .V512 FILES", false)
+	c.Hint("Old .v512 files from the bash version open only with the old",
+		"keys that Migrate my vault kept in your vault. This re-seals them",
+		"with a passphrase you choose now. Give a file or a folder.", "")
+	if !e.HasLegacyKeys() {
+		c.Warn("This device has no old keys, so there is nothing it can re-seal.")
+		return
+	}
+	root := strings.TrimSpace(c.Prompt("File or folder", e.P.Downloads))
+	var files []string
+	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.Type().IsRegular() && strings.HasSuffix(p, ".v512") && v512.Format(p) == 1 {
+			files = append(files, p)
+		}
+		return nil
+	})
+	if len(files) == 0 {
+		c.Line("No old .v512 files found there.")
+		return
+	}
+	c.Line("\n%sOld files found:%s", c.T.Accent, theme.Reset)
+	for _, f := range files {
+		c.Line("  %s", f)
+	}
+	pw, ok := askSealPass(c)
+	if !ok {
+		return
+	}
+	if e.DryRun {
+		dryRun(c, "Would re-seal %d file(s)", len(files))
+		return
+	}
+	var kept []string
+	done := 0
+	for _, f := range files {
+		k, err := v512.Reseal(f, e.LegacyKeys(), pw)
+		if err != nil {
+			c.Err("✗ %s: %v", filepath.Base(f), err)
+			continue
+		}
+		kept = append(kept, k)
+		done++
+		c.OK("✓ Re-sealed %s", f)
+	}
+	e.Security("RESEAL", fmt.Sprintf("Re-sealed %d old .v512 file(s)", done))
+	if len(kept) == 0 {
+		return
+	}
+	c.Hint("", "Each old copy was kept with an .old ending, in case.")
+	if a := c.Prompt("Delete those old copies now? (y/n)", "n"); a == "y" || a == "Y" {
+		for _, k := range kept {
+			_ = os.Remove(k)
+		}
+		c.OK("✓ Deleted %d old copies.", len(kept))
 	}
 }
 
@@ -260,7 +406,7 @@ func (m *Model) dataAction(i int) tea.Cmd {
 	case 1:
 		return m.wizard(m.pushKey)
 	case 2:
-		return m.wizard(m.vaultPairing)
+		return m.wizard(m.v512Files)
 	case 3:
 		return m.wizard(m.hostPublish)
 	case 4:
@@ -285,14 +431,15 @@ func (m *Model) hostPublish(c *Console) {
 	home, _ := os.UserHomeDir()
 	c.Hint("Use this on the machine that keeps the file (the host).",
 		"It adds the file to the list other devices download from.",
-		"Saying y to encrypt makes a .v512 copy that only paired",
-		"devices can open. Type a full path, e.g. "+home+"/Music/song.mp3")
+		"Saying y makes a .v512 copy sealed with a passphrase you choose.",
+		"Give that passphrase to whoever downloads it, some other way.",
+		"Type a full path, e.g. "+home+"/Music/song.mp3")
 	if uri == "" {
 		uri = strings.TrimSpace(c.Prompt("Postgres URI", "postgresql://"+e.S.PGUser+"@127.0.0.1:5432/"+e.S.PGName))
 		e.S.PGURL = config.Clean(uri)
 		uri = e.S.PGURL
 		if !e.DryRun {
-			_ = config.SaveHostConf(e.P.HostConf, e.S.PGURL)
+			_ = e.SaveSettings()
 			if err := (catalog.DB{URI: uri}).InitSchema(bg()); err != nil {
 				c.Warn("! Could not set up the catalog tables: %v", err)
 			}
@@ -308,8 +455,16 @@ func (m *Model) hostPublish(c *Console) {
 		fpath = abs
 	}
 	ftype := config.Clean(c.Prompt("Item type (file/folder/media)", "file"))
-	seal := c.Prompt("Encrypt with Triple-Layer 512 (.v512)? (y/n)", "y")
+	seal := c.Prompt("Seal as .v512 with a passphrase? (y/n)", "y")
 	final, enc := fpath, false
+	var pw []byte
+	if seal == "y" || seal == "Y" {
+		var ok bool
+		if pw, ok = askSealPass(c); !ok {
+			c.Warn("! Not sealed. Hosting the plain file instead.")
+			seal = "n"
+		}
+	}
 	if seal == "y" || seal == "Y" {
 		if fi.IsDir() {
 			tarPath := strings.TrimRight(fpath, "/") + ".tar.gz"
@@ -318,7 +473,7 @@ func (m *Model) hostPublish(c *Console) {
 			} else if err := tarDir(fpath, tarPath); err != nil {
 				c.Err("✗ Could not pack the folder: %v", err)
 			} else {
-				if err := e.Keys.Encrypt(tarPath, tarPath+".v512"); err == nil {
+				if err := v512.Seal(tarPath, tarPath+".v512", pw); err == nil {
 					final, enc = tarPath+".v512", true
 				} else {
 					c.Err("✗ Encryption failed: %v", err)
@@ -328,7 +483,7 @@ func (m *Model) hostPublish(c *Console) {
 		} else if fi.Mode().IsRegular() {
 			if e.DryRun {
 				final, enc = fpath+".v512", true
-			} else if err := e.Keys.Encrypt(fpath, fpath+".v512"); err == nil {
+			} else if err := v512.Seal(fpath, fpath+".v512", pw); err == nil {
 				final, enc = fpath+".v512", true
 			} else {
 				c.Err("✗ Encryption failed: %v", err)
@@ -336,7 +491,11 @@ func (m *Model) hostPublish(c *Console) {
 		}
 	}
 	name := filepath.Base(final)
-	ep, _ := strconv.Atoi(e.Keys.Epoch())
+	// key_epoch 2 marks the passphrase-sealed .v512 format in the catalog.
+	ep := 0
+	if enc {
+		ep = 2
+	}
 	size := pathSize(final)
 	encS := strings.ToUpper(strconv.FormatBool(enc))
 	if e.DryRun {
@@ -363,7 +522,7 @@ func (m *Model) catalogDownload(c *Console) {
 	}
 	c.Hint("Files the host has shared. Type the number in the id column",
 		"to download it to "+e.P.Downloads,
-		".v512 files unlock by themselves if you paired with the host.")
+		"For a .v512 file you'll be asked for its passphrase.")
 	db := catalog.DB{URI: uri}
 	if t, err := db.ListHosted(bg()); err != nil {
 		c.Err("✗ %v", err)
@@ -405,11 +564,11 @@ func (m *Model) catalogDownload(c *Console) {
 		return
 	}
 	out := strings.TrimSuffix(dest, ".v512")
-	if err := e.Keys.Decrypt(dest, out); err != nil {
-		c.Err("✗ Decryption failed (import Host's Vault 512 Key Bundle first).")
+	if !m.openV512(c, dest, out) {
+		c.Warn("! The sealed file is still saved at %s.", dest)
 		return
 	}
-	c.OK("✓ Auto-decrypted -> %s", out)
+	c.OK("✓ Opened -> %s", out)
 	if strings.HasSuffix(out, ".tar.gz") {
 		if err := untar(out, e.P.Downloads); err == nil {
 			c.OK("✓ Extracted archive to %s", e.P.Downloads)
@@ -698,9 +857,9 @@ func (m *Model) securityAction(i int) tea.Cmd {
 	case 4:
 		return m.wizard(m.deviceTelemetry)
 	case 5:
-		return m.wizard(m.vaultPairing)
+		return m.wizard(m.v512Files)
 	case 6:
-		return m.wizard(m.scramble)
+		return m.wizard(m.resealOld)
 	case 7:
 		return m.wizard(m.intruderResponse)
 	}
@@ -734,7 +893,7 @@ func (m *Model) savedProfiles(c *Console) {
 	e := m.env
 	heading(c, c.T.Alt, "◈ SAVED HOST PROFILES, SSH PUBKEY & KNOWN HOSTS", true)
 	c.Line("%sSaved Host Profiles:%s", c.T.Accent, theme.Reset)
-	peers := config.LoadPeers(e.P.SavedPeers)
+	peers := e.Peers()
 	if len(peers) == 0 {
 		c.Line("  (No saved profiles yet)")
 	}
@@ -768,7 +927,9 @@ func (m *Model) savedProfiles(c *Console) {
 			c.Err("✗ Invalid line number.")
 			return
 		}
-		if ok, _ := config.RemovePeer(e.P.SavedPeers, n); ok {
+		if ok, err := e.RemovePeer(n); err != nil {
+			c.Err("✗ %v", err)
+		} else if ok {
 			c.OK("✓ Removed profile #%d.", n)
 		} else {
 			c.Err("✗ Invalid line number.")
@@ -826,38 +987,6 @@ func (m *Model) deviceTelemetry(c *Console) {
 	_ = c.RunCmd(exec.Command("ssh", args...))
 }
 
-func (m *Model) scramble(c *Console) {
-	e := m.env
-	heading(c, c.T.Primary, "⚡ SCRAMBLE KEYS (TRIPLE-LAYER 512 EPOCH ROTATION)", true)
-	if err := e.Keys.Ensure(); err != nil {
-		c.Err("✗ %v", err)
-		return
-	}
-	cur, oldFP := e.Keys.Epoch(), e.Keys.MasterFP()
-	if e.DryRun {
-		n, _ := strconv.Atoi(cur)
-		dryRun(c, "Would scramble Epoch %s (%s) -> Epoch %d + re-sign Ed25519", cur, oldFP, n+1)
-		return
-	}
-	oldEp, newEp, err := e.Keys.Scramble(e.P.SSHKey, e.P.SSHPubKey)
-	if err != nil {
-		c.Err("✗ %v", err)
-		return
-	}
-	if fp, err := e.ResignSSH(strconv.Itoa(newEp)); err != nil {
-		c.Err("✗ %v", err)
-	} else {
-		c.OK("✓ New Ed25519 Key Signed: %s", fp)
-	}
-	newFP := e.Keys.MasterFP()
-	e.Security("ROTATE", fmt.Sprintf("Scrambled 512-Vault Epoch %d (%s) -> %d (%s)", oldEp, oldFP, newEp, newFP))
-	c.OK("✓ Keys Scrambled & Rotated! Epoch #%d (%s)", newEp, newFP)
-	c.Hint("", "This device now has a new file key and a new SSH key.",
-		"Next: press p on the dashboard for each host (they don't know",
-		"the new key yet), and pair .v512 again with your other devices.",
-		"Older .v512 files still open on this device.")
-}
-
 func (m *Model) intruderResponse(c *Console) {
 	e := m.env
 	heading(c, theme.Err, "◈ KEY RE-SIGNING & INTRUDER RESPONSE", true)
@@ -873,7 +1002,7 @@ func (m *Model) intruderResponse(c *Console) {
 			dryRun(c, "Would generate fresh Ed25519 keypair for %s@%s", e.S.Username, e.S.Device)
 			return
 		}
-		fp, err := e.ResignSSH("")
+		fp, err := e.ResignSSH()
 		if err != nil {
 			c.Err("✗ %v", err)
 			return
@@ -904,16 +1033,16 @@ func (m *Model) intruderResponse(c *Console) {
 	case "r", "R":
 		actor := c.Prompt("Suspect IP / Actor", "")
 		desc := c.Prompt("Incident details", "")
-		seclog.Report(e.P.ReportLog, actor, desc)
+		e.Report(actor, desc)
 		e.Security("REPORT", "Incident filed against "+actor+": "+desc)
 		c.OK("✓ Incident report recorded to %s", e.P.ReportLog)
 	case "l", "L":
 		c.Line("\n%sSecurity Log:%s", c.T.Accent, theme.Reset)
-		for _, l := range seclog.Tail(e.P.SecurityLog, 15) {
+		for _, l := range e.Log.Tail(15) {
 			c.Line("%s", l)
 		}
 		c.Line("\n%sIncident Reports:%s", c.T.Accent, theme.Reset)
-		for _, l := range seclog.Tail(e.P.ReportLog, 10) {
+		for _, l := range e.Reports.Tail(10) {
 			c.Line("%s", l)
 		}
 	}
@@ -927,7 +1056,7 @@ func (m *Model) settingsAction(i int) tea.Cmd {
 	switch i {
 	case 0:
 		s.Theme = theme.Next(s.Theme)
-		_ = e.SaveProfile()
+		_ = e.SaveSettings()
 		m.setStatus("✓ Theme switched to " + s.Theme + ".")
 	case 1:
 		if s.FontStyle == "nerd" {
@@ -935,38 +1064,36 @@ func (m *Model) settingsAction(i int) tea.Cmd {
 		} else {
 			s.FontStyle = "nerd"
 		}
-		_ = e.SaveProfile()
+		_ = e.SaveSettings()
 		m.setStatus("✓ Glyph mode set to " + s.FontStyle + ".")
 	case 2:
 		return m.run(false, func(c *Console) {
 			s.Username = nonEmpty(config.Clean(c.Prompt("New Username", s.Username)), s.Username)
 			s.Device = nonEmpty(config.Clean(c.Prompt("New Device Name", s.Device)), s.Device)
-			_ = e.SaveProfile()
+			_ = e.SaveSettings()
 			m.setStatus("✓ Operator identity updated.")
 		})
 	case 3:
 		return m.run(false, func(c *Console) {
 			s.Bio = config.Clean(c.Prompt("Operator Bio", s.Bio))
 			s.Avatar = config.Clean(c.Prompt("Avatar Badge or Image Path", s.Avatar))
-			_ = e.SaveProfile()
+			_ = e.SaveSettings()
 			m.setStatus("✓ Profile updated.")
 		})
 	case 4:
-		s.TwoFA = !s.TwoFA
-		_ = e.SaveProfile()
-		m.setStatus("✓ Startup 2FA Gate toggled.")
+		return m.run(false, func(c *Console) { m.changePassphrase(c) })
 	case 5:
 		s.RequireApproval = !s.RequireApproval
-		_ = e.SaveProfile()
+		_ = e.SaveSettings()
 		m.setStatus("✓ Remote Control Approval Gate toggled.")
 	case 6:
 		return m.run(false, func(c *Console) {
 			s.PGUser = nonEmpty(config.Clean(c.Prompt("Postgres DB Role/User", s.PGUser)), s.PGUser)
 			s.PGName = nonEmpty(config.Clean(c.Prompt("Postgres DB Name", s.PGName)), s.PGName)
 			if pass := c.Secret("Postgres Password for 127.0.0.1 (blank to skip)"); pass != "" && !e.DryRun {
-				_ = config.SavePgpass(e.P.Pgpass, "127.0.0.1", "*", s.PGName, s.PGUser, pass)
+				_ = e.SetPGPassword("127.0.0.1", "*", s.PGName, s.PGUser, pass)
 			}
-			_ = e.SaveProfile()
+			_ = e.SaveSettings()
 			m.setStatus("✓ Tunnel DB target set to " + s.PGUser + "@" + s.PGName + ".")
 		})
 	case 7:
@@ -976,11 +1103,103 @@ func (m *Model) settingsAction(i int) tea.Cmd {
 				def = "postgresql://" + s.PGUser + "@127.0.0.1:5432/" + s.PGName
 			}
 			s.PGURL = config.Clean(c.Prompt("Default Local Postgres URI", def))
-			_ = config.SaveHostConf(e.P.HostConf, s.PGURL)
+			_ = e.SaveSettings()
 			m.setStatus("✓ Postgres URI saved.")
 		})
+	case 8:
+		return m.run(false, func(c *Console) {
+			cur := "never"
+			if s.IdleLockMinutes > 0 {
+				cur = strconv.Itoa(s.IdleLockMinutes)
+			}
+			v := strings.TrimSpace(c.Prompt("Lock after how many idle minutes? (1-1440, or never)", cur))
+			switch n, err := strconv.Atoi(v); {
+			case strings.EqualFold(v, "never") || v == "0":
+				s.IdleLockMinutes = -1
+			case err == nil && n >= 1 && n <= 1440:
+				s.IdleLockMinutes = n
+			default:
+				m.setStatus("✗ Not changed: use a number from 1 to 1440, or never.")
+				return
+			}
+			_ = e.SaveSettings()
+			m.setStatus("✓ Idle lock set to " + idleText(s.IdleLockMinutes) + ".")
+		})
+	case 9:
+		if e.Door.Active() {
+			m.status = statusLine{style: theme.Warn, text: "Close the open door session first."}
+			return nil
+		}
+		return m.run(false, func(c *Console) { m.doorSettings(c) })
 	}
 	return nil
+}
+
+// doorSettings asks for the door session numbers. Each one keeps its value
+// when the answer is blank or out of range.
+func (m *Model) doorSettings(c *Console) {
+	e := m.env
+	s := &e.S
+	c.Hint("", "Enter keeps each value. These apply to the next session.")
+	num := func(label string, cur, lo, hi int) int {
+		v := strings.TrimSpace(c.Prompt(fmt.Sprintf("%s (%d-%d)", label, lo, hi), strconv.Itoa(cur)))
+		if n, err := strconv.Atoi(v); err == nil && n >= lo && n <= hi {
+			return n
+		}
+		if v != strconv.Itoa(cur) {
+			c.Warn("! Kept %d: use a number from %d to %d.", cur, lo, hi)
+		}
+		return cur
+	}
+	s.GatePort = num("Gate UDP port when hosting", e.GatePort(), 1024, 65535)
+	s.CodeMinutes = num("Minutes a one-time code works", s.CodeMinutes, 1, 15)
+	s.RekeyMinMiB = num("New keys after at least this many MiB", s.RekeyMinMiB, 1, 1024)
+	s.RekeyMaxMiB = num("and at most this many MiB", s.RekeyMaxMiB, s.RekeyMinMiB, 1024)
+	s.SSHDPort = num("This device's own sshd port", s.SSHDPort, 1, 65535)
+	_ = e.SaveSettings()
+	m.setStatus(fmt.Sprintf("✓ Door: UDP %d, codes %d min, new keys every %d-%d MiB.", s.GatePort, s.CodeMinutes, s.RekeyMinMiB, s.RekeyMaxMiB))
+}
+
+func idleText(n int) string {
+	if n <= 0 {
+		return "never"
+	}
+	return strconv.Itoa(n) + " min"
+}
+
+// changePassphrase is Settings item 5: a new Door 1 passphrase.
+func (m *Model) changePassphrase(c *Console) {
+	e := m.env
+	heading(c, c.T.Primary, "◈ CHANGE DOOR 1 PASSPHRASE", false)
+	c.Hint("This is the passphrase that opens ssh-vault on this device.",
+		"There is no way to recover it, so pick one you will remember.")
+	old := c.Secret("Current passphrase")
+	if old == "" {
+		return
+	}
+	n1 := c.Secret(fmt.Sprintf("New passphrase (at least %d characters)", vault.MinPassphrase))
+	if len(n1) < vault.MinPassphrase {
+		m.setStatus("✗ Not changed: the new passphrase is too short.")
+		return
+	}
+	if c.Secret("Type the new one again") != n1 {
+		m.setStatus("✗ Not changed: the two new passphrases didn't match.")
+		return
+	}
+	if e.DryRun {
+		m.setStatus("[DRY-RUN] The passphrase was not changed.")
+		return
+	}
+	c.Mute("Checking…")
+	if err := e.ChangePassphrase([]byte(old), []byte(n1)); err != nil {
+		if errors.Is(err, vault.ErrWrongPassphrase) {
+			m.setStatus("✗ Not changed: the current passphrase was wrong.")
+		} else {
+			m.setStatus("✗ Not changed: " + err.Error())
+		}
+		return
+	}
+	m.setStatus("✓ Door 1 passphrase changed.")
 }
 
 func nonEmpty(v, def string) string {

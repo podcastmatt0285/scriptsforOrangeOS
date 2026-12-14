@@ -1,11 +1,11 @@
 ╭─ ◈ DATA TRANSFER & POSTGRES HOSTING DESK ───────────────────╮
 │  Host: Disconnected               │ Postgres: UNCONFIGURED │ A
-│  Encryption: Triple-Layer 512 (Epoch #3) │ DB: postgres/orange
+│  Encryption: Passphrase .v512 (XChaCha20) │ DB: postgres/orang
 ╰──────────────────────────────────────────────────────────────╯
 ╭─ TRANSFER & PAIRING OPERATIONS ───╮  ╭─ LIVE CONNECTION ... ╮
 │  ▸ Connect / Switch Host Profil... │ │                       │
 │  ◈ Push Client SSH Public Key t... │ │ ControlMaster Socket: │
-│  ◈ Pair Vault 512 Key Bundle (H... │ │ Standby (Not connected)
+│  ◈ .v512 Sealed Files (Seal / O... │ │ Standby (Not connected)
 │  ◈ Host & Publish File / Folder... │ │                       │
 │  ◈ Browse Hosted Catalog, Downl... │ │ Port & Intruder Guard:│
 │  ◈ Stream Hosted Media Directly... │ │ DB Bind: SAFE (Loo... │
@@ -19,4 +19,3 @@
 ╰────────────────────────────────────╯ ╰───────────────────────╯
  Tip: Link to the host. First time? Do Push Key first.
   ↑/↓  Select   Enter  Execute   b  Back   ?  Help
- ✦ Unlocked. New? Press p, then c. ? = help.

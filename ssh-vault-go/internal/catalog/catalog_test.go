@@ -117,7 +117,7 @@ func TestApprovalFlow(t *testing.T) {
 	if _, err := d.Backends(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := d.UpdatePubkey(ctx, "matt", "ssh-ed25519 AAAA test", 3); err != nil {
+	if err := d.UpdatePubkey(ctx, "matt", "ssh-ed25519 AAAA test"); err != nil {
 		t.Fatal(err)
 	}
 }

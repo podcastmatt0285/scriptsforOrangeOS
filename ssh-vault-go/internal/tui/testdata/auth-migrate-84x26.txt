@@ -1,0 +1,25 @@
+
+
+
+
+
+         ╭─ ✦ SSH-VAULT DOOR 1 ──────────────────────────────────────────╮
+         │                                                                │
+         │  Node: matt@pixel                       Vault: NEW             │
+         │                                                                │
+         │  Files from the bash ssh-vault were found.                     │
+         │  Migrate moves your settings, saved hosts, SSH key,            │
+         │  database passwords and logs into one locked vault.            │
+         │  Old .v512 keys come too, only to open old files.              │
+         │  Old pairings are not carried over.                            │
+         │                                                                │
+         │  m  Migrate my vault                                           │
+         │  n  Start fresh (old files stay where they are)                │
+         │                                                                │
+         │                                                                │
+         │                                                                │
+         ╰────────────────────────────────────────────────────────────────╯
+
+
+
+

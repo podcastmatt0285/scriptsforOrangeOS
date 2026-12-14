@@ -23,23 +23,28 @@ func showHelp(c *Console, topic, downloads string) {
 			"        login password once. After that, no password.",
 			"  2. c  Connect: type user@host, press Enter on each question",
 			"        to keep the [default]. Top bar then shows DB: ONLINE.",
-			"  3. k  Only to share .v512 files: on the host press k, then e,",
-			"        and copy the line. Here, press k, then i, and paste it.",
+			"  3. k  Only for .v512 files: s seals a file with a passphrase",
+			"        you choose, o opens one. Tell the other person the",
+			"        passphrase some other way than the file itself.",
 			"")
 		acc("The four boxes (arrow keys + Enter, or press 1-4):")
 		p("  1 Data Transfer   connect, share files, download, stream",
 			"  2 Remote Control  use the host's command line from here",
 			"  3 Security Desk   ports, logs, new keys, block an IP",
-			"  4 Settings        colors, names, startup code on/off",
-			"  q locks ssh-vault and quits. Press ? on any desk for help.")
+			"  4 Settings        colors, names, passphrase, idle lock",
+			"  d Doors           send files to a device on this network",
+			"                    through the three-hole door",
+			"  q locks ssh-vault and quits. It also locks by itself after",
+			"  15 idle minutes (change that in Settings). Press ? on any",
+			"  desk for help.")
 	case "data":
 		head("◈ HELP: DATA TRANSFER & HOSTING DESK")
 		c.Hint("This desk links you to the host and moves files.")
 		p("",
 			"  Connect          link to the host (same as c)",
 			"  Push Key         one-time setup per host (same as p)",
-			"  Pair Vault 512   only for .v512 encrypted files:",
-			"                   press e on the host, i on the client",
+			"  .v512 Files      seal a file with a passphrase you choose,",
+			"                   or open one (same as k)",
 			"  Host & Publish   run this ON THE HOST. It adds a file",
 			"                   that lives on that machine to the list",
 			"                   other devices can download from.",
@@ -74,10 +79,9 @@ func showHelp(c *Console, topic, downloads string) {
 			"  Traffic Gauge    live network speed (press q to stop)",
 			"  Postgres Health  is the host's database answering?",
 			"  Device Telemetry CPU, memory and uptime of a machine",
-			"  Pair Vault 512   share the .v512 file key (see desk 1)",
-			"  Scramble Keys    makes brand-new keys. Afterwards press p",
-			"                   for each host and pair .v512 again.",
-			"                   Older .v512 files still open here.",
+			"  .v512 Files      seal or open a .v512 file (see desk 1)",
+			"  Re-seal Old      turns .v512 files from the bash version",
+			"                   into passphrase-sealed ones",
 			"  Re-sign / Ban    new SSH key, block an IP, report, logs",
 			"",
 			"  Alerts above 0 usually mean Postgres is open to the whole",
@@ -89,10 +93,39 @@ func showHelp(c *Console, topic, downloads string) {
 			"  Theme / Glyphs   colors; use ASCII if boxes look broken",
 			"  Username/Device  the name shown on screen and on new keys",
 			"  Bio / Avatar     the text and badge at the top",
-			"  Startup 2FA      ask for the 6-digit code at start (ON)",
+			"  Passphrase       change the one that opens ssh-vault",
 			"  Approval Gate    host only: clients must ask first",
 			"  Tunnel Postgres  database user, name and password that c",
 			"                   uses on the host",
-			"  Default URI      database used when no host is connected")
+			"  Default URI      database used when no host is connected",
+			"  Idle Lock        minutes before ssh-vault locks itself",
+			"  Door Sessions    gate port, how long codes work, how",
+			"                   often keys change, this device's sshd")
+	case "session":
+		head("◈ HELP: DOORS (SESSIONS ON THIS NETWORK)")
+		c.Hint("A session links two devices on the same network through",
+			"the three-hole door. It ends when it is closed, and its keys",
+			"are wiped. Nothing about it is kept.")
+		p("")
+		acc("On the host (the device with the files and Postgres):")
+		p("  o  open a file transfer session. The screen shows the",
+			"     address and gate port others need.",
+			"  a  make a one-time code for one client. Send the code",
+			"     another way, for example in a message.",
+			"     When the client pairs, you see three check words.",
+			"     Press y only if the client's screen shows the same.",
+			"  s  send a file or folder to a client",
+			"  d  drop a client, x close the session for everyone")
+		acc("On a client:")
+		p("  j  join: type the host's address:port and paste the code",
+			"  s  send a file or folder to the host",
+			"  h  the host's command line, g its Postgres, p push your",
+			"     key. These use OpenSSH, inside the door.",
+			"  x  leave the session")
+		acc("Every transfer is asked about on both devices:")
+		p("  y allows it, n refuses. No answer counts as no.",
+			"  Received files land in: "+downloads,
+			"  Nobody can control a host. Remote control of a client",
+			"  that agrees comes with Door 3 later.")
 	}
 }

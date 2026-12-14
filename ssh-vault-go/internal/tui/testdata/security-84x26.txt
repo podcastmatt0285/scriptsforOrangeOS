@@ -1,6 +1,6 @@
 ╭─ ⛨ SECURITY COMMAND DESK (SOC / NOC) ───────────────────────────────────────────╮
-│  Master 512 FP: 05b62c184e552c21   │ SSH FP: no-ed25519-key                      │
-│  Postgres: UNCONFIGURED │ Intrusion Alerts: 0 │ Epoch: #3                        │
+│  Door 1: OPEN (Argon2id)    │ SSH FP: no-ed25519-key                             │
+│  Postgres: UNCONFIGURED │ Intrusion Alerts: 0 │ Lock: 15 min                     │
 ╰──────────────────────────────────────────────────────────────────────────────────╯
 ╭─ SECURITY & CRYPTO CONTROLS ────────────────────────────────────────────────────╮
 │   ◈ Live Connection & Port Inspector (Open / Close Ports & Tunnels)              │
@@ -13,14 +13,13 @@
 │                                                                                  │
 │   ◈ Remote Device Telemetry (CPU, RAM, Load & Uptime via SSH)                    │
 │                                                                                  │
-│   ◈ Pair Vault 512 Key Bundle (Export Host / Import Client)                      │
+│   ◈ .v512 Sealed Files (Seal / Open with a Passphrase)                           │
 │                                                                                  │
-│   ▸ Scramble Keys (Triple-Layer 512 Epoch Rotation)                              │
+│   ▸ Re-seal Old .v512 Files (from the Bash Version)                              │
 │                                                                                  │
 │   ◈ Force New Key Signing & Ban / Block / Report Malicious IP                    │
 │                                                                                  │
 │                                                                                  │
 ╰──────────────────────────────────────────────────────────────────────────────────╯
- Tip: New keys now. Afterwards press p per host and re-pair.
+ Tip: Turn old bash .v512 files into passphrase-sealed ones.
   ↑/↓  Select   Enter  Inspect/Execute   b  Back   ?  Help
- ✦ Unlocked. New? Press p, then c. ? = help.

@@ -1,13 +1,14 @@
-// Package tui is the ssh-vault dashboard: the auth gate, the main
-// dashboard and the four desks, drawn exactly like the bash version, with
+// Package tui is the ssh-vault dashboard: Door 1 (the passphrase screen),
+// the main dashboard and the four desks, drawn like the bash version, with
 // the plain-terminal wizards it ran between screens.
 package tui
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"strconv"
-	"strings"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -17,7 +18,7 @@ import (
 	"github.com/podcastmatt0285/scriptsforOrangeOS/ssh-vault-go/internal/sshx"
 	"github.com/podcastmatt0285/scriptsforOrangeOS/ssh-vault-go/internal/telemetry"
 	"github.com/podcastmatt0285/scriptsforOrangeOS/ssh-vault-go/internal/theme"
-	"github.com/podcastmatt0285/scriptsforOrangeOS/ssh-vault-go/internal/totp"
+	"github.com/podcastmatt0285/scriptsforOrangeOS/ssh-vault-go/internal/vault"
 )
 
 type screen int
@@ -30,22 +31,63 @@ const (
 	scrSecurity
 	scrSettings
 	scrTraffic
+	scrSession
 )
 
 type authMode int
 
 const (
-	authCode authMode = iota
-	authProvision
-	authKeyOnly
+	authUnlock     authMode = iota // ask for the passphrase
+	authCreate                     // first run: choose it (step 0), confirm (step 1)
+	authMigrateAsk                 // bash files found: migrate or start fresh
+	authTOTPAsk                    // migrating: delete the old TOTP secret?
+	authMigrated                   // migration result, Enter continues
+	authNoVaultDry                 // --dry-run with no vault to open
 )
 
+// maxPassphrase bounds what Door 1 accepts, so a stuck key can't grow the
+// input without end.
+const maxPassphrase = 1024
+
 type authState struct {
-	mode     authMode
-	secret   string
-	engineOK bool
-	input    string
-	attempts int
+	mode       authMode
+	who        string      // user@device, copied so drawing never reads Env
+	theme      theme.Theme // copied for the same reason
+	input      string
+	step       int
+	first      string
+	migrate    bool
+	deleteTOTP bool
+	busy       bool
+	msg        string
+	waitUntil  time.Time
+	locked     bool
+	report     []string
+}
+
+func (a *authState) waiting() bool { return time.Now().Before(a.waitUntil) }
+
+func (a *authState) remaining() string {
+	d := time.Until(a.waitUntil).Round(time.Second)
+	if d < 0 {
+		d = 0
+	}
+	if d >= time.Minute {
+		return fmt.Sprintf("%d:%02d", int(d.Minutes()), int(d.Seconds())%60)
+	}
+	return fmt.Sprintf("%d s", int(d.Seconds()))
+}
+
+func (a *authState) vaultState() string {
+	switch a.mode {
+	case authUnlock:
+		return "LOCKED"
+	case authMigrated:
+		return "OPEN"
+	case authNoVaultDry:
+		return "NONE"
+	}
+	return "NEW"
 }
 
 type trafficRow struct {
@@ -76,42 +118,57 @@ type Model struct {
 
 	auth    authState
 	traffic trafficState
+	sess    sessState
 
 	// consoleQueued is set when a key hands the terminal to a wizard.
 	consoleQueued bool
+	// inConsole is set while a wizard has the terminal; idle lock waits.
+	inConsole bool
+	lastKey   time.Time
 
-	// ExitCode is what main should exit with (1 after three wrong codes).
+	// ExitCode is what main should exit with (130 after Ctrl-C at Door 1).
 	ExitCode int
 	// FailMessage is printed by main after the TUI closes.
 	FailMessage string
 }
 
-// New prepares the auth gate. The keys must already exist (EnsureKeys).
+// New prepares Door 1: unlock, first-run setup, or Migrate my vault.
 func New(env *core.Env) (*Model, error) {
-	m := &Model{env: env, scr: scrAuth, w: 84, h: 26}
-	t := env.Theme()
-	m.status = statusLine{style: t.Alt, text: "✦ Unlocked. New? Press p, then c. ? = help."}
-
-	if _, err := os.Stat(env.P.TOTPSecret); err != nil {
-		secret, err := totp.NewSecret()
-		if err != nil {
-			return nil, err
-		}
-		if err := os.WriteFile(env.P.TOTPSecret, []byte(secret+"\n"), 0o600); err != nil {
-			return nil, err
-		}
-		_ = os.Chmod(env.P.TOTPSecret, 0o600)
-		m.auth = authState{mode: authProvision, secret: secret}
-		return m, nil
-	}
-	if !env.S.TwoFA || env.DryRun {
-		m.auth = authState{mode: authKeyOnly}
-		return m, nil
-	}
-	b, _ := os.ReadFile(env.P.TOTPSecret)
-	secret := strings.TrimSpace(string(b))
-	m.auth = authState{mode: authCode, secret: secret, engineOK: totp.Usable(secret)}
+	m := &Model{env: env, scr: scrAuth, w: 84, h: 26, lastKey: time.Now()}
+	m.resetAuth("")
 	return m, nil
+}
+
+// resetAuth puts Door 1 in the right state for what is on disk.
+func (m *Model) resetAuth(msg string) {
+	e := m.env
+	a := authState{who: e.S.Username + "@" + e.S.Device, theme: e.Theme(), msg: msg}
+	switch {
+	case e.HasVault():
+		a.mode = authUnlock
+		if locked, until := e.Lockout().Locked(time.Now()); locked {
+			a.waitUntil, a.locked = until, true
+		}
+	case e.DryRun:
+		a.mode = authNoVaultDry
+	case e.CanMigrate():
+		a.mode = authMigrateAsk
+	default:
+		a.mode = authCreate
+	}
+	m.auth = a
+}
+
+// lock closes Door 1 and goes back to the passphrase screen.
+func (m *Model) lock(why string) {
+	m.env.Security("AUTH", why)
+	m.env.Lock()
+	m.scr = scrAuth
+	m.status = statusLine{}
+	m.stKnown = false
+	m.gen++ // drop any status check still running
+	m.sess = sessState{ticking: m.sess.ticking}
+	m.resetAuth("")
 }
 
 // --- messages ---
@@ -125,6 +182,21 @@ type statusMsg struct {
 type tickMsg struct{}
 type trafficTickMsg struct{}
 type consoleDoneMsg struct{}
+type waitTickMsg struct{}
+
+type unlockDoneMsg struct {
+	v   *vault.Vault
+	err error
+}
+
+type setupDoneMsg struct {
+	err    error
+	report *core.MigrateReport
+}
+
+func waitTick() tea.Cmd {
+	return tea.Tick(time.Second, func(time.Time) tea.Msg { return waitTickMsg{} })
+}
 
 const statusEvery = 10 * time.Second
 
@@ -152,7 +224,24 @@ func (m *Model) gather() tea.Cmd {
 }
 
 // Init implements tea.Model.
-func (m *Model) Init() tea.Cmd { return tea.Batch(m.gather(), tick()) }
+func (m *Model) Init() tea.Cmd {
+	cmds := []tea.Cmd{tick()}
+	if m.auth.waiting() {
+		cmds = append(cmds, waitTick())
+	}
+	if m.scr != scrAuth {
+		cmds = append(cmds, m.gather())
+	}
+	return tea.Batch(cmds...)
+}
+
+// idleLimit is how long without a key press before Door 1 closes (0 = never).
+func (m *Model) idleLimit() time.Duration {
+	if n := m.env.S.IdleLockMinutes; n > 0 {
+		return time.Duration(n) * time.Minute
+	}
+	return 0
+}
 
 func (m *Model) pgState() string {
 	if !m.stKnown {
@@ -170,6 +259,7 @@ func (m *Model) setStatus(text string) {
 // run hands the terminal to a console wizard, then redraws.
 func (m *Model) run(clear bool, fn func(c *Console)) tea.Cmd {
 	m.consoleQueued = true
+	m.inConsole = true
 	con := newConsole(m.env.Theme(), func(c *Console) {
 		if clear {
 			c.Clear()
@@ -203,9 +293,40 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case tickMsg:
-		return m, tea.Batch(m.gather(), tick())
+		if m.scr == scrAuth {
+			return m, tick()
+		}
+		if lim := m.idleLimit(); lim > 0 && !m.inConsole && time.Since(m.lastKey) >= lim {
+			m.lock(fmt.Sprintf("Locked after %d idle minutes", m.env.S.IdleLockMinutes))
+			return m, tick()
+		}
+		cmds := []tea.Cmd{m.gather(), tick()}
+		if m.env.Door != nil {
+			cmds = append(cmds, m.startDoorTick())
+		}
+		return m, tea.Batch(cmds...)
 	case consoleDoneMsg:
+		m.inConsole = false
+		m.lastKey = time.Now()
+		if m.scr == scrAuth {
+			return m, nil
+		}
+		if m.env.Door != nil || m.scr == scrSession {
+			return m, tea.Batch(m.gather(), m.startDoorTick())
+		}
 		return m, m.gather()
+	case doorTickMsg:
+		return m.doorTicked()
+	case waitTickMsg:
+		if m.scr == scrAuth && m.auth.waiting() {
+			return m, waitTick()
+		}
+		m.auth.locked = false
+		return m, nil
+	case unlockDoneMsg:
+		return m.unlockDone(msg)
+	case setupDoneMsg:
+		return m.setupDone(msg)
 	case trafficTickMsg:
 		if m.scr != scrTraffic {
 			return m, nil
@@ -217,7 +338,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// message; bash read them one at a time, so do the same. Keys
 		// after one that opens a wizard are dropped, as that wizard
 		// takes over the terminal.
-		if msg.Type == tea.KeyRunes && len(msg.Runes) > 1 && !msg.Paste {
+		if msg.Type == tea.KeyRunes && len(msg.Runes) > 1 && !msg.Paste && m.scr != scrAuth {
 			var cmds []tea.Cmd
 			m.consoleQueued = false
 			for _, r := range msg.Runes {
@@ -263,8 +384,14 @@ func keyName(k tea.KeyMsg) string {
 
 func (m *Model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	name := keyName(k)
+	m.lastKey = time.Now()
 	if m.scr == scrAuth {
 		return m.authKey(name, k)
+	}
+	// A question from the door (let X in, allow this upload) takes y or n
+	// first, whatever screen is up.
+	if m.questionKey(name) {
+		return m, nil
 	}
 	// The bash STATUS_MSG was shown once and then cleared.
 	m.status = statusLine{}
@@ -279,9 +406,11 @@ func (m *Model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.deskKey(name, &m.secSel, len(securityDesk.items), "security", m.securityAction)
 	case scrSettings:
 		if isBack(name) {
-			_ = m.env.SaveProfile()
+			_ = m.env.SaveSettings()
 		}
 		return m.deskKey(name, &m.setSel, len(settingsDesk.items), "settings", m.settingsAction)
+	case scrSession:
+		return m.sessionKey(name)
 	case scrTraffic:
 		if name == "q" || name == "Q" || name == "QUIT" {
 			m.scr = scrSecurity
@@ -301,55 +430,192 @@ func isBack(name string) bool {
 
 func (m *Model) authKey(name string, k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	e := m.env
+	a := &m.auth
 	if name == "QUIT" {
+		if a.busy {
+			return m, nil // a vault is being written; let it finish
+		}
 		m.ExitCode = 130
 		return m, tea.Quit
 	}
-	a := &m.auth
+	if a.busy {
+		return m, nil
+	}
+	if name == "ESC" && a.mode != authMigrated {
+		return m, tea.Quit
+	}
 	switch a.mode {
-	case authProvision:
-		if name == "ENTER" {
-			e.Security("AUTH", "Initial vault provisioning completed for "+e.S.Username+"@"+e.S.Device)
-			m.scr = scrMain
+	case authNoVaultDry:
+		return m, nil
+	case authMigrateAsk:
+		switch name {
+		case "m", "M":
+			a.migrate, a.msg = true, ""
+			a.mode = authCreate
+			if _, err := os.Stat(e.P.LegacyTOTP); err == nil {
+				a.mode = authTOTPAsk
+			}
+		case "n", "N":
+			a.migrate, a.msg, a.mode = false, "", authCreate
 		}
-	case authKeyOnly:
+		return m, nil
+	case authTOTPAsk:
+		switch name {
+		case "y", "Y":
+			a.deleteTOTP, a.mode = true, authCreate
+		case "n", "N":
+			a.deleteTOTP, a.mode = false, authCreate
+		}
+		return m, nil
+	case authMigrated:
 		if name == "ENTER" {
-			e.Security("AUTH", "Vault unlocked (key-only mode) by "+e.S.Username)
-			m.scr = scrMain
+			return m.enterMain("✦ Unlocked. Press ? for help.")
+		}
+		return m, nil
+	case authUnlock:
+		if a.waiting() {
+			return m, nil
+		}
+	}
+	switch name {
+	case "ENTER":
+		return m.authEnter()
+	case "BACKSPACE":
+		if r := []rune(a.input); len(r) > 0 {
+			a.input = string(r[:len(r)-1])
 		}
 	default:
-		switch name {
-		case "ENTER":
-			code := strings.TrimSpace(a.input)
-			a.input = ""
-			if !totp.Usable(a.secret) || totp.Verify(a.secret, code, time.Now()) {
-				e.Security("AUTH", "Successful 2FA unlock by "+e.S.Username+"@"+e.S.Device)
-				m.scr = scrMain
-				return m, nil
+		if k.Type == tea.KeyRunes || k.Type == tea.KeySpace {
+			add := string(k.Runes)
+			if k.Type == tea.KeySpace {
+				add = " "
 			}
-			a.attempts++
-			e.Security("WARN", "Failed TOTP auth attempt ("+itoa(a.attempts)+"/3) by "+e.S.Username)
-			if a.attempts >= 3 {
-				m.ExitCode = 1
-				m.FailMessage = theme.Err + "✗ Too many failed authentication attempts. Incident logged." + theme.Reset
-				return m, tea.Quit
-			}
-		case "BACKSPACE":
-			if r := []rune(a.input); len(r) > 0 {
-				a.input = string(r[:len(r)-1])
-			}
-		default:
-			if k.Type == tea.KeyRunes || k.Type == tea.KeySpace {
-				if len([]rune(a.input)) < 64 {
-					a.input += string(k.Runes)
-					if k.Type == tea.KeySpace {
-						a.input += " "
-					}
-				}
+			if len([]rune(a.input))+len([]rune(add)) <= maxPassphrase {
+				a.input += add
 			}
 		}
 	}
 	return m, nil
+}
+
+// authEnter acts on Enter at Door 1: check, choose or confirm.
+func (m *Model) authEnter() (tea.Model, tea.Cmd) {
+	e := m.env
+	a := &m.auth
+	pass := a.input
+	a.input = ""
+	if pass == "" {
+		return m, nil
+	}
+	if a.mode == authUnlock {
+		a.busy, a.msg = true, ""
+		path := e.P.Vault
+		return m, func() tea.Msg {
+			v, err := core.CheckPassphrase(path, []byte(pass))
+			return unlockDoneMsg{v: v, err: err}
+		}
+	}
+	// authCreate
+	if a.step == 0 {
+		if len(pass) < vault.MinPassphrase {
+			a.msg = fmt.Sprintf("✗ Too short: use at least %d characters.", vault.MinPassphrase)
+			return m, nil
+		}
+		a.first, a.step, a.msg = pass, 1, ""
+		return m, nil
+	}
+	if pass != a.first {
+		a.first, a.step = "", 0
+		a.msg = "✗ The two didn't match. Choose it again."
+		return m, nil
+	}
+	a.first, a.busy, a.msg = "", true, ""
+	migrate, opt := a.migrate, core.MigrateOptions{DeleteTOTP: a.deleteTOTP}
+	return m, func() tea.Msg {
+		if migrate {
+			r, err := e.Migrate([]byte(pass), opt)
+			return setupDoneMsg{err: err, report: &r}
+		}
+		return setupDoneMsg{err: e.Create([]byte(pass))}
+	}
+}
+
+func (m *Model) unlockDone(msg unlockDoneMsg) (tea.Model, tea.Cmd) {
+	e := m.env
+	a := &m.auth
+	a.busy = false
+	now := time.Now()
+	r := e.FinishUnlock(msg.v, msg.err, now)
+	if r.Err == nil {
+		e.Security("AUTH", "Door 1 unlocked by "+e.S.Username+"@"+e.S.Device)
+		status := "✦ Unlocked. New? Press p, then c. ? = help."
+		if r.FailsBefore > 0 {
+			status = fmt.Sprintf("! %d wrong passphrase(s) were tried since your last unlock.", r.FailsBefore)
+		}
+		return m.enterMain(status)
+	}
+	if !errors.Is(r.Err, vault.ErrWrongPassphrase) {
+		a.msg = "✗ " + r.Err.Error()
+		return m, nil
+	}
+	a.waitUntil, a.locked = now.Add(r.Wait), r.Locked
+	a.msg = ""
+	if r.Wait > 0 {
+		return m, waitTick()
+	}
+	return m, nil
+}
+
+func (m *Model) setupDone(msg setupDoneMsg) (tea.Model, tea.Cmd) {
+	e := m.env
+	a := &m.auth
+	a.busy = false
+	if !e.Unlocked() {
+		a.step = 0
+		if msg.err != nil {
+			a.msg = "✗ " + msg.err.Error()
+		}
+		return m, nil
+	}
+	if msg.report == nil {
+		return m.enterMain("✦ Door 1 is set up. New? Press p, then c. ? = help.")
+	}
+	r := msg.report
+	key := "kept"
+	if !r.SSHKey {
+		key = "a new one was made"
+	}
+	lines := []string{
+		fmt.Sprintf("Moved in: %d saved hosts, %d database passwords.", r.Peers, r.PGPasswords),
+		"SSH key: " + key + ".",
+		fmt.Sprintf("Old .v512 keys: %d set(s), only to open old files.", r.LegacyEpochs),
+		fmt.Sprintf("Log lines sealed: %d security, %d reports.", r.LogLines, r.ReportLines),
+	}
+	if r.TOTPDeleted {
+		lines = append(lines, "Old TOTP secret deleted.")
+	}
+	lines = append(lines,
+		"! Remove SSH-Vault from your authenticator app.",
+		"! Old files are kept, unencrypted, in:",
+		"  "+r.BackupConfig,
+		"! Delete that folder once this version works for you.")
+	if msg.err != nil {
+		lines = append(lines, "! "+msg.err.Error())
+	}
+	a.report = lines
+	a.mode = authMigrated
+	a.who = e.S.Username + "@" + e.S.Device
+	a.theme = e.Theme()
+	return m, nil
+}
+
+// enterMain opens the dashboard after Door 1.
+func (m *Model) enterMain(status string) (tea.Model, tea.Cmd) {
+	m.scr = scrMain
+	m.auth = authState{}
+	m.lastKey = time.Now()
+	m.status = statusLine{style: m.env.Theme().Alt, text: status}
+	return m, m.gather()
 }
 
 func itoa(n int) string { return strconv.Itoa(n) }
@@ -379,7 +645,9 @@ func (m *Model) mainKey(name string) (tea.Model, tea.Cmd) {
 	case "p", "P":
 		return m, m.wizard(m.pushKey)
 	case "k", "K":
-		return m, m.wizard(m.vaultPairing)
+		return m, m.wizard(m.v512Files)
+	case "d", "D":
+		return m.openSession()
 	case "1", "2", "3", "4":
 		m.mainSel = int(name[0] - '1')
 		return m.openDesk(m.mainSel)
@@ -389,6 +657,7 @@ func (m *Model) mainKey(name string) (tea.Model, tea.Cmd) {
 		return m.openDesk(m.mainSel)
 	case "q", "Q", "ESC", "QUIT":
 		e.Security("AUTH", "Vault locked and exited by "+e.S.Username)
+		e.Lock()
 		return m, tea.Quit
 	}
 	return m, nil
@@ -481,6 +750,11 @@ func (m *Model) Frame(cols, lines int) *canvas.Canvas {
 		m.renderSettings(c)
 	case scrTraffic:
 		m.renderTraffic(c)
+	case scrSession:
+		m.renderSession(c)
+	}
+	if m.scr != scrAuth {
+		m.drawQuestion(c)
 	}
 	return c
 }

@@ -1,14 +1,14 @@
   ✦ SSH-VAULT CLIENT DASHBOARD   [◈] matt@pixel
-  512-Vault Epoch #3 (05b62c184e552c21)  │  Host: STANDBY [Press c to Connect]  │  D
+  Door 1: OPEN (lock 15 min)  │  Host: STANDBY [Press c to Connect]  │  DB: UNCONFIG
   Bio: Encrypted node operator                         │  Security Alerts: 0
 
 ╭─ [1] DATA TRANSFER & HOSTING ────────╮   ╭─ [2] REMOTE CONTROL ─────────────────╮
 │                                       │  │                                       │
 │ ◈ Connect / Host / Download / Stream  │  │ ◈ Encrypted Remote Shell & tmux       │
 │                                       │  │                                       │
-│ • Triple-Layer .v512 Encryption       │  │ • Multiplexed ChaCha20 + Ed25519      │
+│ • Passphrase-Sealed .v512 Files       │  │ • Multiplexed ChaCha20 + Ed25519      │
 │ • Postgres Catalog over SSH Tunnel    │  │ • Host Approval Gate & Queue          │
-│ • Push SSH Key & Pair 512 Bundle      │  │ • Zero Agent-Forwarding & Audit       │
+│ • Push SSH Key & Seal .v512           │  │ • Zero Agent-Forwarding & Audit       │
 │                                       │  │                                       │
 ╰───────────────────────────────────────╯  ╰───────────────────────────────────────╯
 
@@ -17,9 +17,9 @@
 │ ◈ Full SOC / NOC Monitoring           │  │  ▸ OPEN SETTINGS & PROFILE            │
 │                                       │  │                                       │
 │ • Traffic, Ports, Postgres & CPU      │  │ • Theme: orangeos | Glyphs: nerd      │
-│ • Scramble 512 Keys / Ed25519         │  │ • User: matt | DB: postgres           │
-│ • Close / Ban / Block / Report        │  │ • 2FA: ON | Gate: OFF | v0.3.0        │
+│ • Re-seal .v512 / New Ed25519         │  │ • User: matt | DB: postgres           │
+│ • Close / Ban / Block / Report        │  │ • Lock: 15 min | Gate: OFF | v0.5.0   │
 │                                       │  │                                       │
 ╰───────────────────────────────────────╯  ╰───────────────────────────────────────╯
  Tip: First time: press p, then c. Press ? to learn more.
-  c  Connect   p  Push Key   k  Pair 512   1-4  Desk   q  Lock
+  c  Connect   p  Push Key   k  .v512   d  Doors   1-4  Desk   q  Lock

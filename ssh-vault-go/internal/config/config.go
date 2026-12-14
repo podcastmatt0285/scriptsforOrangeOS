@@ -1,15 +1,15 @@
-// Package config reads and writes the bash version's settings files:
-// profile.conf, host.conf, saved_peers.db and the libpq pgpass file.
+// Package config holds the settings and the address book, and reads the
+// bash version's files (profile.conf, host.conf, saved_peers.db, pgpass)
+// for Migrate my vault.
 //
 // The bash version ran profile.conf and host.conf with `source`. The Go
 // version only ever reads them as data (KEY="value" lines) and never runs
-// them. Values written here are stripped of characters that a shell would
-// expand, so a bash ssh-vault sourcing the same files stays safe.
+// them. From phase 2 nothing is written back to those files: settings live
+// in the passphrase-locked vault.
 package config
 
 import (
 	"bufio"
-	"fmt"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -24,11 +24,22 @@ type Settings struct {
 	Avatar          string
 	Theme           string
 	FontStyle       string // "nerd" or "ascii"
-	TwoFA           bool   // APP_2FA_ENABLED
 	RequireApproval bool   // APP_REQUIRE_APPROVAL
-	PGUser          string
-	PGName          string
-	PGURL           string // from host.conf
+	// IdleLockMinutes locks Door 1 after this long without a key press;
+	// -1 means never. Range 1 to 1440.
+	IdleLockMinutes int
+	// The three-hole door. GatePort is the host's UDP port (picked at
+	// random on first use); CodeMinutes is how long a session code works
+	// (1 to 15); RekeyMinMiB and RekeyMaxMiB bound Door 2's random rotation
+	// amount (1 MiB to 1 GiB); SSHDPort is the host's own sshd on 127.0.0.1.
+	GatePort    int
+	CodeMinutes int
+	RekeyMinMiB int
+	RekeyMaxMiB int
+	SSHDPort    int
+	PGUser      string
+	PGName      string
+	PGURL       string // from host.conf
 }
 
 // Defaults returns the bash version's defaults.
@@ -46,16 +57,29 @@ func Defaults() Settings {
 		host = "orangeos-node"
 	}
 	return Settings{
-		Username:  name,
-		Device:    host,
-		Bio:       "Encrypted node operator",
-		Avatar:    "[◈]",
-		Theme:     "orangeos",
-		FontStyle: "nerd",
-		TwoFA:     true,
-		PGUser:    "postgres",
-		PGName:    "orangevault",
+		Username:        name,
+		Device:          host,
+		Bio:             "Encrypted node operator",
+		Avatar:          "[◈]",
+		Theme:           "orangeos",
+		FontStyle:       "nerd",
+		PGUser:          "postgres",
+		PGName:          "orangevault",
+		IdleLockMinutes: 15,
+		CodeMinutes:     5,
+		RekeyMinMiB:     8,
+		RekeyMaxMiB:     32,
+		SSHDPort:        defaultSSHDPort(),
 	}
+}
+
+// defaultSSHDPort is 8022 in Termux, where sshd can't use 22 without root,
+// and 22 elsewhere.
+func defaultSSHDPort() int {
+	if os.Getenv("TERMUX_VERSION") != "" || strings.Contains(os.Getenv("PREFIX"), "com.termux") {
+		return 8022
+	}
+	return 22
 }
 
 // ParseAssignments reads KEY=value lines as plain data. Quotes around the
@@ -123,9 +147,6 @@ func (s *Settings) apply(m map[string]string) {
 	set("PG_DB_USER", &s.PGUser)
 	set("PG_DB_NAME", &s.PGName)
 	set("PG_URL", &s.PGURL)
-	if v, ok := m["APP_2FA_ENABLED"]; ok {
-		s.TwoFA = v == "1"
-	}
 	if v, ok := m["APP_REQUIRE_APPROVAL"]; ok {
 		s.RequireApproval = v == "1"
 	}
@@ -147,33 +168,55 @@ func Clean(v string) string {
 	return b.String()
 }
 
-func boolFlag(b bool) string {
-	if b {
-		return "1"
+// Normalize fills in missing values and keeps numbers in range.
+func (s *Settings) Normalize() {
+	d := Defaults()
+	for _, f := range []struct {
+		v   *string
+		def string
+	}{
+		{&s.Username, d.Username}, {&s.Device, d.Device}, {&s.Avatar, d.Avatar},
+		{&s.Theme, d.Theme}, {&s.FontStyle, d.FontStyle}, {&s.PGUser, d.PGUser}, {&s.PGName, d.PGName},
+	} {
+		if strings.TrimSpace(*f.v) == "" {
+			*f.v = f.def
+		}
 	}
-	return "0"
+	if s.FontStyle != "ascii" {
+		s.FontStyle = "nerd"
+	}
+	switch {
+	case s.IdleLockMinutes == 0:
+		s.IdleLockMinutes = d.IdleLockMinutes
+	case s.IdleLockMinutes < 0:
+		s.IdleLockMinutes = -1
+	case s.IdleLockMinutes > 1440:
+		s.IdleLockMinutes = 1440
+	}
+	s.CodeMinutes = clampDefault(s.CodeMinutes, 1, 15, d.CodeMinutes)
+	s.RekeyMinMiB = clampDefault(s.RekeyMinMiB, 1, 1024, d.RekeyMinMiB)
+	s.RekeyMaxMiB = clampDefault(s.RekeyMaxMiB, 1, 1024, d.RekeyMaxMiB)
+	if s.RekeyMaxMiB < s.RekeyMinMiB {
+		s.RekeyMaxMiB = s.RekeyMinMiB
+	}
+	s.SSHDPort = clampDefault(s.SSHDPort, 1, 65535, d.SSHDPort)
+	if s.GatePort != 0 && (s.GatePort < 1024 || s.GatePort > 65535) {
+		s.GatePort = 0
+	}
 }
 
-// SaveProfile writes profile.conf in the bash save_profile format.
-func (s Settings) SaveProfile(path string) error {
-	text := fmt.Sprintf(`APP_USERNAME="%s"
-APP_DEVICE="%s"
-APP_BIO="%s"
-APP_AVATAR="%s"
-APP_THEME="%s"
-APP_FONT_STYLE="%s"
-APP_2FA_ENABLED="%s"
-APP_REQUIRE_APPROVAL="%s"
-PG_DB_USER="%s"
-PG_DB_NAME="%s"
-`, Clean(s.Username), Clean(s.Device), Clean(s.Bio), Clean(s.Avatar), Clean(s.Theme),
-		Clean(s.FontStyle), boolFlag(s.TwoFA), boolFlag(s.RequireApproval), Clean(s.PGUser), Clean(s.PGName))
-	return WriteFile600(path, []byte(text))
-}
-
-// SaveHostConf writes host.conf (PG_URL only), as the bash version did.
-func SaveHostConf(path, pgURL string) error {
-	return WriteFile600(path, []byte(fmt.Sprintf("PG_URL=\"%s\"\n", Clean(pgURL))))
+// clampDefault gives def for an unset (zero) value and keeps the rest in
+// range.
+func clampDefault(v, lo, hi, def int) int {
+	switch {
+	case v == 0:
+		return def
+	case v < lo:
+		return lo
+	case v > hi:
+		return hi
+	}
+	return v
 }
 
 // WriteFile600 replaces a file atomically with mode 600.
@@ -269,82 +312,75 @@ func (p Peer) Upgrade(defUser, defName string) Peer {
 }
 
 // HasPeer reports whether a matching profile (same target and ports) is
-// already saved.
-func HasPeer(path string, p Peer) bool {
-	needle := "|" + p.Target + "|" + p.SSHPort + "|" + p.RemotePG + "|" + p.LocalPort + "|"
-	b, err := os.ReadFile(path)
-	return err == nil && strings.Contains(string(b), needle)
-}
-
-// AppendPeer adds a profile line.
-func AppendPeer(path string, p Peer) error {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	rec := p
-	for _, v := range []*string{&rec.Label, &rec.Target, &rec.SSHPort, &rec.RemotePG, &rec.LocalPort, &rec.DBUser, &rec.DBName} {
-		*v = strings.NewReplacer("|", "", "\n", "", "\r", "").Replace(*v)
-	}
-	_, err = f.WriteString(rec.Record() + "\n")
-	return err
-}
-
-// RemovePeer deletes the n-th saved profile (1-based, counted as LoadPeers
-// counts). It reports whether a line was removed.
-func RemovePeer(path string, n int) (bool, error) {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return false, err
-	}
-	lines := strings.Split(string(b), "\n")
-	count := 0
-	removed := false
-	var kept []string
-	for i, line := range lines {
-		if i == len(lines)-1 && line == "" {
-			break
+// already in the list.
+func HasPeer(list []Peer, p Peer) bool {
+	for _, q := range list {
+		if q.Target == p.Target && q.SSHPort == p.SSHPort && q.RemotePG == p.RemotePG && q.LocalPort == p.LocalPort {
+			return true
 		}
-		if strings.TrimSpace(strings.Split(line, "|")[0]) != "" {
-			count++
-			if count == n {
-				removed = true
-				continue
-			}
-		}
-		kept = append(kept, line)
 	}
-	if !removed {
-		return false, nil
-	}
-	out := strings.Join(kept, "\n")
-	if len(kept) > 0 {
-		out += "\n"
-	}
-	return true, WriteFile600(path, []byte(out))
+	return false
 }
 
-// pgpassEscape escapes a field for the libpq password file.
-func pgpassEscape(s string) string {
-	return strings.NewReplacer(`\`, `\\`, `:`, `\:`).Replace(s)
+// CleanPeer strips the characters the bash file format could not hold.
+func CleanPeer(p Peer) Peer {
+	r := strings.NewReplacer("|", "", "\n", "", "\r", "")
+	for _, v := range []*string{&p.Label, &p.Target, &p.SSHPort, &p.RemotePG, &p.LocalPort, &p.DBUser, &p.DBName} {
+		*v = Clean(r.Replace(*v))
+	}
+	return p
 }
 
-// SavePgpass replaces the entry for host:port:db:user with a new password,
-// as the bash save_pgpass_entry did. An empty password changes nothing.
-func SavePgpass(path, host, port, db, user, pass string) error {
-	if pass == "" {
+// RemovePeer deletes the n-th profile (1-based). It reports whether one was
+// removed.
+func RemovePeer(list []Peer, n int) ([]Peer, bool) {
+	if n < 1 || n > len(list) {
+		return list, false
+	}
+	out := append([]Peer{}, list[:n-1]...)
+	return append(out, list[n:]...), true
+}
+
+// PgpassEntry is one line of a libpq password file.
+type PgpassEntry struct {
+	Host, Port, DB, User, Password string
+}
+
+// ParsePgpass reads a libpq password file (fields split on unescaped
+// colons, with \: and \\ escapes).
+func ParsePgpass(path string) []PgpassEntry {
+	b, err := os.ReadFile(path)
+	if err != nil {
 		return nil
 	}
-	prefix := pgpassEscape(host) + ":" + pgpassEscape(port) + ":" + pgpassEscape(db) + ":" + pgpassEscape(user) + ":"
-	b, _ := os.ReadFile(path)
-	var kept []string
+	var out []PgpassEntry
 	for _, line := range strings.Split(string(b), "\n") {
-		if line == "" || strings.HasPrefix(line, prefix) {
+		line = strings.TrimRight(line, "\r")
+		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
-		kept = append(kept, line)
+		var fields []string
+		var cur strings.Builder
+		esc := false
+		for _, r := range line {
+			switch {
+			case esc:
+				cur.WriteRune(r)
+				esc = false
+			case r == '\\':
+				esc = true
+			case r == ':' && len(fields) < 4:
+				fields = append(fields, cur.String())
+				cur.Reset()
+			default:
+				cur.WriteRune(r)
+			}
+		}
+		fields = append(fields, cur.String())
+		if len(fields) != 5 {
+			continue
+		}
+		out = append(out, PgpassEntry{fields[0], fields[1], fields[2], fields[3], fields[4]})
 	}
-	kept = append(kept, prefix+pgpassEscape(strings.NewReplacer("\n", "", "\r", "").Replace(pass)))
-	return WriteFile600(path, []byte(strings.Join(kept, "\n")+"\n"))
+	return out
 }
