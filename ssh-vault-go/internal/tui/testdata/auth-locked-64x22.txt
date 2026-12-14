@@ -1,0 +1,21 @@
+
+
+
+ ╭─ ✦ SSH-VAULT DOOR 1 ──────────────────────────────────────╮
+ │                                                            │
+ │  Node: matt@pixel                   Vault: LOCKED          │
+ │                                                            │
+ │                                                            │
+ │  Locked after 5 wrong passphrases.                         │
+ │                                                            │
+ │  Try again in 14:30.                                       │
+ │                                                            │
+ │                                                            │
+ │                                                            │
+ │                                                            │
+ │  Waiting is set by the app and stays after a restart.      │
+ │  Esc quits.                                                │
+ │                                                            │
+ ╰────────────────────────────────────────────────────────────╯
+
+

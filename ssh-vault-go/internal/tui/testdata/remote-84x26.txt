@@ -23,4 +23,3 @@
 ╰──────────────────────────────────────────────────────────────────────────────────╯
  Tip: Ask the host for permission. Only if its gate is ENFORCED.
   ↑/↓  Select   Enter  Launch   b  Back   ?  Help
- ✦ Unlocked. New? Press p, then c. ? = help.

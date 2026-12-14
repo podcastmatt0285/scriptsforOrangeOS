@@ -1,0 +1,21 @@
+
+
+
+ ╭─ ✦ SSH-VAULT DOOR 1 ──────────────────────────────────────╮
+ │                                                            │
+ │  Node: matt@pixel                   Vault: NEW             │
+ │                                                            │
+ │  Pick a passphrase. It opens ssh-vault on this device.     │
+ │  There is no way to recover it. A few words work well.     │
+ │                                                            │
+ │  Choose a passphrase (at least 8 characters):              │
+ │                                                            │
+ │  ▸ █                                                       │
+ │                                                            │
+ │                                                            │
+ │                                                            │
+ │  Esc quits without setting anything up.                    │
+ │                                                            │
+ ╰────────────────────────────────────────────────────────────╯
+
+

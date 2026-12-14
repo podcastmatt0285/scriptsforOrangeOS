@@ -1,14 +1,14 @@
   ✦ SSH-VAULT CLIENT DASHBOARD   [◈] matt@pixel
-  512-Vault Epoch #3 (05b62c184e552c21)  │  Host: STANDBY [Press
+  Door 1: OPEN (lock 15 min)  │  Host: STANDBY [Press c to Conne
   Bio: Encrypted node operator     │  Security Alerts: 0
 
 ╭─ [1] DATA TRANSFER & HO... ╮   ╭─ [2] REMOTE CONTROL ───────╮
 │                             │  │                             │
 │ ◈ Connect / Host / Downl... │  │ ◈ Encrypted Remote Shell... │
 │                             │  │                             │
-│ • Triple-Layer .v512 Enc... │  │ • Multiplexed ChaCha20 +... │
+│ • Passphrase-Sealed .v51... │  │ • Multiplexed ChaCha20 +... │
 │ • Postgres Catalog over ... │  │ • Host Approval Gate & Q... │
-│ • Push SSH Key & Pair 51... │  │ • Zero Agent-Forwarding ... │
+│ • Push SSH Key & Seal .v512 │  │ • Zero Agent-Forwarding ... │
 │                             │  │                             │
 ╰─────────────────────────────╯  ╰─────────────────────────────╯
 
@@ -17,5 +17,5 @@
 │ ◈ Full SOC / NOC Monitoring │  │  ▸ OPEN SETTINGS & PROFILE  │
 │                             │  │                             │
 │ • Traffic, Ports, Postgr... │  │ • Theme: orangeos | Glyp... │
-│ • Scramble 512 Keys / Ed... │  │ • User: matt | DB: postgres │
-╰ c  Connect   p  Push Key   k  Pair 512   1-4  Desk   q  Lock─╯
+│ • Re-seal .v512 / New Ed... │  │ • User: matt | DB: postgres │
+╰ c  Connect   p  Push Key   k  .v512   1-4  Desk   q  Lock...─╯

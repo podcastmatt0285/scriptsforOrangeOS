@@ -1,22 +1,21 @@
 ╭─ ⚙ SETTINGS & OPERATOR PROFILE ─────────────────────────────╮
 │  [◈]  matt @ pixel                                           │
 │  Bio: Encrypted node operator                                │
-│  Theme: orangeos  │ DB: postgres/orangevault │ 2FA: ON │ Gate:
+│  Theme: orangeos  │ DB: postgres/orangevault │ Lock: 15 min │
 ╰──────────────────────────────────────────────────────────────╯
 ╭─ CUSTOMIZATION & PREFERENCES ───────────────────────────────╮
 │   ◈ Color Scheme Theme (OrangeOS / Cyan / Matrix / Crimson)  │
 │   ▸ Font & Glyph Mode (Nerd Unicode / Clean ASCII)           │
 │   ◈ Edit Username & Device Name                              │
 │   ◈ Edit User Profile (Bio & Avatar Badge/Path)              │
-│   ◈ Toggle Startup TOTP 2FA Gate                             │
+│   ◈ Change Door 1 Passphrase                                 │
 │   ◈ Toggle Remote Control Host Approval Gate                 │
 │   ◈ Configure Tunnel Postgres Role, Database & Password      │
 │   ◈ Configure Default Local Postgres URI                     │
-│                                                              │
+│   ◈ Idle Lock Timer (Minutes or Never)                       │
 │                                                              │
 │                                                              │
 │                                                              │
 ╰──────────────────────────────────────────────────────────────╯
  Tip: Use ASCII if you see boxes or ? instead of symbols.
   ↑/↓  Select   Enter  Modify   b  Save & Back   ?  Help
- ✦ Unlocked. New? Press p, then c. ? = help.

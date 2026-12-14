@@ -1,20 +1,20 @@
 
 
 
- ╭─ ✦ SSH-VAULT ZERO-TRUST AUTH GATE ────────────────────────╮
+ ╭─ ✦ SSH-VAULT DOOR 1 ──────────────────────────────────────╮
  │                                                            │
- │  Node: matt@pixel   Epoch: #3 (05b62c184e552c21)           │
- │                                                            │
- │                                                            │
- │  Master 512 Vault: LOCKED  │  2FA: REQUIRED                │
- │                                                            │
- │  Enter 6-digit TOTP code:                                  │
- │                                                            │
- │  ▸ █                                                       │
+ │  Node: matt@pixel                   Vault: LOCKED          │
  │                                                            │
  │                                                            │
- │  The code is in your authenticator app under SSH-Vault.    │
- │  It changes every 30 seconds. 3 wrong codes closes this.   │
+ │  Enter your passphrase:                                    │
+ │                                                            │
+ │  ▸ ••••••█                                                 │
+ │                                                            │
+ │                                                            │
+ │                                                            │
+ │                                                            │
+ │  5 wrong in a row locks ssh-vault for 15 minutes.          │
+ │  Esc quits. On the dashboard, press ? for help.            │
  │                                                            │
  ╰────────────────────────────────────────────────────────────╯
 
