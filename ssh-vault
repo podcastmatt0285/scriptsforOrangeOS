@@ -357,8 +357,8 @@ show_help() {
             echo "        login password once. After that, no password."
             echo "  2. c  Connect: type user@host, press Enter on each question"
             echo "        to keep the [default]. Top bar then shows DB: ONLINE."
-            echo "  3. Only to share .v512 files: on the host open Desk 1 >"
-            echo "        Pair Vault 512 and press e; here, same screen, press i."
+            echo "  3. k  Only to share .v512 files: on the host press k, then e,"
+            echo "        and copy the line. Here, press k, then i, and paste it."
             echo ""
             echo -e "${C_ACCENT}The four boxes (arrow keys + Enter, or press 1-4):${RESET}"
             echo "  1 Data Transfer   connect, share files, download, stream"
@@ -2154,7 +2154,7 @@ while true; do
     case "$key" in
         LEFT|h|H)  SELECTED=$(( (SELECTED % 2 == 1) ? SELECTED - 1 : SELECTED + 1 )) ;;
         RIGHT|l|L) SELECTED=$(( (SELECTED % 2 == 0) ? SELECTED + 1 : SELECTED - 1 )) ;;
-        UP|k|K)    SELECTED=$(( (SELECTED - 2 + 4) % 4 )) ;;
+        UP)        SELECTED=$(( (SELECTED - 2 + 4) % 4 )) ;;
         DOWN|j|J)  SELECTED=$(( (SELECTED + 2) % 4 )) ;;
         c|C) exit_tui; clear; wizard_connect_host; pause_screen; enter_tui ;;
         p|P) exit_tui; clear; wizard_push_ssh_pubkey; pause_screen; enter_tui ;;
