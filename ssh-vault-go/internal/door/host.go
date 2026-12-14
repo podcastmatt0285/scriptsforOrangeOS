@@ -66,6 +66,7 @@ const ApproveWait = 3 * time.Minute
 const (
 	badPerMinute = 20
 	ignoreFor    = 10 * time.Minute
+	maxCounted   = 4096 // addresses tracked for bad packets at once
 	pairingLimit = 30 * time.Second
 )
 
@@ -474,7 +475,19 @@ func (h *Host) sweep() {
 				delete(h.paired, a)
 			}
 		}
+		h.pruneCounts(now)
 		h.mu.Unlock()
+	}
+}
+
+// pruneCounts forgets addresses whose minute is over and that aren't being
+// ignored, so a flood from many addresses can't grow memory without end.
+// h.mu must be held.
+func (h *Host) pruneCounts(now time.Time) {
+	for ip, c := range h.counts {
+		if now.Sub(c.start) > time.Minute && !now.Before(c.ignore) {
+			delete(h.counts, ip)
+		}
 	}
 }
 
@@ -550,6 +563,10 @@ func (h *Host) strike(ip string) {
 	h.bad++
 	c := h.counts[ip]
 	now := time.Now()
+	if c == nil && len(h.counts) >= maxCounted {
+		h.mu.Unlock()
+		return // too many addresses at once; their packets are dropped anyway
+	}
 	if c == nil || now.Sub(c.start) > time.Minute {
 		c = &ipCount{start: now}
 		h.counts[ip] = c

@@ -123,6 +123,7 @@ type Tunnel struct {
 	nextID uint32
 
 	kick     chan struct{} // the data threshold was reached
+	ctrlq    chan ctrlRec  // refusals from the read loop, sent by ctrlLoop
 	done     chan struct{}
 	once     sync.Once
 	errMu    sync.Mutex
@@ -138,7 +139,8 @@ type Tunnel struct {
 func newTunnel(role int, rw io.ReadWriter, closer func(string), holes HoleSource, initial []byte,
 	c2h, h2c [32]byte, policy RekeyPolicy, opener Opener) *Tunnel {
 	t := &Tunnel{role: role, rw: rw, closer: closer, holes: holes, policy: policy, opener: opener,
-		chans: map[uint32]*Channel{}, done: make(chan struct{}), kick: make(chan struct{}, 1), lastRekey: time.Now()}
+		chans: map[uint32]*Channel{}, done: make(chan struct{}), kick: make(chan struct{}, 1),
+		ctrlq: make(chan ctrlRec, maxQueued), lastRekey: time.Now()}
 	if role == roleHost {
 		t.send.code, t.recv.code = h2c, c2h
 		t.nextID = 2
@@ -156,6 +158,42 @@ func newTunnel(role int, rw io.ReadWriter, closer func(string), holes HoleSource
 func (t *Tunnel) start() {
 	go t.readLoop()
 	go t.ticker()
+	go t.ctrlLoop()
+}
+
+// ctrlRec is a record the read loop wants sent. The read loop never writes
+// a refusal itself: if both sides did that at once while neither read, the
+// session would stall for good.
+type ctrlRec struct {
+	kind byte
+	id   uint32
+	body []byte
+}
+
+// maxQueued is how many refusals may wait to be sent. A device that sends
+// more requests than that faster than they can be refused ends the session.
+const maxQueued = 64
+
+func (t *Tunnel) ctrlLoop() {
+	for {
+		select {
+		case <-t.done:
+			return
+		case r := <-t.ctrlq:
+			if t.write(r.kind, r.id, r.body) != nil {
+				return
+			}
+		}
+	}
+}
+
+// queue hands a record to ctrlLoop without waiting.
+func (t *Tunnel) queue(kind byte, id uint32, body []byte) {
+	select {
+	case t.ctrlq <- ctrlRec{kind, id, body}:
+	default:
+		go t.fail(errors.New("the other side sent too many requests at once"))
+	}
 }
 
 // Done is closed when the tunnel ends.
@@ -175,9 +213,23 @@ func (t *Tunnel) EndReason() string {
 	return t.endReason
 }
 
-// Close ends the session on both sides and wipes every key.
+// closeWait is how long Close waits to tell the other side before it ends
+// the session anyway, so a device that stopped reading can't hold it open.
+const closeWait = 2 * time.Second
+
+// Close ends the session on both sides and wipes every key. It returns
+// within about closeWait even if the other side has stopped reading.
 func (t *Tunnel) Close(reason string) {
-	_ = t.write(kClose, 0, []byte(reason))
+	sent := make(chan struct{})
+	go func() {
+		_ = t.write(kClose, 0, []byte(reason))
+		close(sent)
+	}()
+	select {
+	case <-sent:
+	case <-t.done:
+	case <-time.After(closeWait):
+	}
 	t.shutdown(nil, reason)
 }
 
@@ -573,7 +625,7 @@ func (t *Tunnel) onOpen(id uint32, body []byte) {
 	refuse := func(msg string) { _ = t.write(kOpenFail, id, []byte(msg)) }
 	// The other side picks ids of its own parity.
 	if (t.role == roleHost) == (id%2 == 0) || len(body) < 1 || len(body) < 1+int(body[0]) {
-		refuse("bad request")
+		t.queue(kOpenFail, id, []byte("bad request"))
 		return
 	}
 	kind := string(body[1 : 1+int(body[0])])
@@ -581,7 +633,7 @@ func (t *Tunnel) onOpen(id uint32, body []byte) {
 	t.cmu.Lock()
 	if _, dup := t.chans[id]; dup || len(t.chans) >= maxChannels {
 		t.cmu.Unlock()
-		refuse("busy")
+		t.queue(kOpenFail, id, []byte("busy"))
 		return
 	}
 	c := newChannel(t, id)
@@ -676,7 +728,8 @@ func (c *Channel) handle(kind byte, body []byte) error {
 		if len(body) != 4 {
 			return ErrProof
 		}
-		c.credit += int(binary.BigEndian.Uint32(body))
+		// Clamp before adding, so a huge grant can't wrap on 32-bit.
+		c.credit += int(min(binary.BigEndian.Uint32(body), uint32(chanWindow)))
 		if c.credit > chanWindow {
 			c.credit = chanWindow
 		}

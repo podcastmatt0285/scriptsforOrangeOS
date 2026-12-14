@@ -4,7 +4,24 @@ The Go rewrite of `ssh-vault`, built in phases from the design doc. This
 folder does not replace the bash `ssh-vault` yet: the store still ships the
 bash script until the last phase.
 
-## Phase 5: remote control, Door 3 (this version)
+## Phase 6: hardening (this version)
+
+Fuzz tests now cover every reader that takes bytes from another device or
+from a file: the knock, the pairing messages, the session records and
+tunnel frames, transfer offers and received items, the client-to-client key
+exchange, remote control frames and requests, and both .v512 formats.
+
+What they and a security review turned up, all fixed:
+
+- A device sending a flood of bad channel requests could stall a session,
+  and closing it then hung. Refusals are now queued, and closing gives up
+  after 2 seconds.
+- An archive downloaded from the vault could use a chain of links to write
+  outside Downloads. Every write now goes through an `os.Root`.
+- The gate remembered every address that sent a bad packet. It now forgets
+  them after a minute (or after the 10-minute ignore) and tracks at most 4096.
+
+## Phase 5: remote control, Door 3
 
 A host can open a shell, a tmux session or single commands on a client, only
 after that client's person says yes. Nobody can control a host.
@@ -108,6 +125,16 @@ go test ./...
 Screen snapshots for every desk at 64x22 and 84x26 live in
 `internal/tui/testdata`; after a deliberate look change, refresh them with
 `go test ./internal/tui -update`.
+
+Each fuzz test runs its saved inputs with `go test`; to search for new ones,
+run one at a time, for example:
+
+```
+go test ./internal/door -run '^$' -fuzz '^FuzzOpenKnock$' -fuzztime 60s
+```
+
+`FuzzTunnelRecords` runs two whole sessions per input, so it manages only a
+few thousand inputs a minute.
 
 The Postgres tests run only against a throwaway database (its catalog
 tables are emptied):

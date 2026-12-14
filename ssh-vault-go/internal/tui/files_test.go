@@ -63,3 +63,29 @@ func TestSafeNameAndRemotePath(t *testing.T) {
 		t.Errorf("spaced path = %q", got)
 	}
 }
+
+// TestUntarRefusesLinkChain builds links that each look like they stay in
+// the folder when read alone, but lead out of it when followed together.
+func TestUntarRefusesLinkChain(t *testing.T) {
+	base := t.TempDir()
+	out := filepath.Join(base, "downloads")
+	if err := os.MkdirAll(out, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	arc := filepath.Join(base, "x.tar.gz")
+	f, _ := os.Create(arc)
+	gz := gzip.NewWriter(f)
+	tw := tar.NewWriter(gz)
+	_ = tw.WriteHeader(&tar.Header{Name: "d/", Mode: 0o700, Typeflag: tar.TypeDir})
+	_ = tw.WriteHeader(&tar.Header{Name: "d/t", Linkname: "..", Typeflag: tar.TypeSymlink})
+	_ = tw.WriteHeader(&tar.Header{Name: "e", Linkname: "d/t/..", Typeflag: tar.TypeSymlink})
+	_ = tw.WriteHeader(&tar.Header{Name: "e/evil", Mode: 0o600, Size: 1, Typeflag: tar.TypeReg})
+	_, _ = tw.Write([]byte("x"))
+	tw.Close()
+	gz.Close()
+	f.Close()
+	_ = untar(arc, out)
+	if _, err := os.Stat(filepath.Join(base, "evil")); err == nil {
+		t.Fatal("a file was written outside the folder through a chain of links")
+	}
+}

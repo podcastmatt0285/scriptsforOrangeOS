@@ -1344,6 +1344,16 @@ func untar(archive, dir string) error {
 	inside := func(p string) bool {
 		return p == root || strings.HasPrefix(p, root+string(os.PathSeparator))
 	}
+	// Every write goes through an os.Root, so no chain of links in the
+	// archive can lead a later entry out of the folder.
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		return err
+	}
+	rt, err := os.OpenRoot(root)
+	if err != nil {
+		return err
+	}
+	defer rt.Close()
 	for {
 		hdr, err := tr.Next()
 		if errors.Is(err, io.EOF) {
@@ -1360,19 +1370,23 @@ func untar(archive, dir string) error {
 		if !inside(target) {
 			return fmt.Errorf("archive entry %q points outside the folder", hdr.Name)
 		}
+		rel, err := filepath.Rel(root, target)
+		if err != nil {
+			return err
+		}
 		switch hdr.Typeflag {
 		case tar.TypeDir:
-			if err := os.MkdirAll(target, 0o700); err != nil {
+			if err := rt.MkdirAll(rel, 0o700); err != nil {
 				return err
 			}
 		case tar.TypeReg:
-			if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+			if err := rt.MkdirAll(filepath.Dir(rel), 0o700); err != nil {
 				return err
 			}
-			if fi, err := os.Lstat(target); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+			if fi, err := rt.Lstat(rel); err == nil && fi.Mode()&os.ModeSymlink != 0 {
 				return fmt.Errorf("archive entry %q would write through a link", hdr.Name)
 			}
-			out, err := os.OpenFile(target, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, os.FileMode(hdr.Mode)&0o755|0o600)
+			out, err := rt.OpenFile(rel, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, os.FileMode(hdr.Mode)&0o755|0o600)
 			if err != nil {
 				return err
 			}
@@ -1389,11 +1403,11 @@ func untar(archive, dir string) error {
 			if filepath.IsAbs(hdr.Linkname) || !inside(filepath.Clean(dest)) {
 				continue // links that leave the folder are skipped
 			}
-			if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+			if err := rt.MkdirAll(filepath.Dir(rel), 0o700); err != nil {
 				return err
 			}
-			_ = os.Remove(target)
-			if err := os.Symlink(hdr.Linkname, target); err != nil {
+			_ = rt.Remove(rel)
+			if err := rt.Symlink(hdr.Linkname, rel); err != nil {
 				return err
 			}
 		}
