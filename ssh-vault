@@ -10,7 +10,7 @@ if [ "${MANAGE_SCRIPTS_ACTIVE:-0}" != "1" ]; then
     exit 1
 fi
 
-APP_VERSION="0.2.2"
+APP_VERSION="0.2.3"
 DRY_RUN=0
 SHOW_STATUS=0
 for arg in "$@"; do
@@ -24,6 +24,7 @@ for arg in "$@"; do
             ;;
         --help|-h)
             echo "Usage: ssh-vault [--dry-run] [--status] [--run] [--version] [--help]"
+            echo "Launch it from manage-scripts. Inside, press ? on any dashboard for help."
             exit 0
             ;;
         *)
@@ -318,6 +319,124 @@ draw_box() {
 }
 
 # ==============================================================================
+# ON-SCREEN HINTS & HELP PAGES
+# ==============================================================================
+# One muted "Tip:" line, clipped to the terminal width.
+draw_hint_line() {
+    local row="$1" text="$2"
+    tput cup "$row" 1
+    printf "%s%s%s" "$C_MUTED" "$(fit_text "Tip: ${text}" $((TERM_COLS - 2)))" "$RESET"
+}
+
+# One muted hint line at an exact spot, clipped to the given width.
+draw_hint_at() {
+    local row="$1" col="$2" width="$3" text="$4"
+    tput cup "$row" "$col"
+    printf "%s%s%s" "$C_MUTED" "$(fit_text "$text" "$width")" "$RESET"
+}
+
+# Short muted explanation lines for the plain (non-boxed) screens.
+say_hint() {
+    local line
+    for line in "$@"; do
+        printf "%s%s%s\n" "$C_MUTED" "$line" "$RESET"
+    done
+}
+
+# Plain-language help page for each screen, opened with the ? key.
+show_help() {
+    local topic="${1:-main}"
+    case "$topic" in
+        main)
+            echo -e "${C_PRIMARY}${BOLD}◈ SSH-VAULT HELP: WHAT AM I LOOKING AT?${RESET}\n"
+            echo "  Host   = the other machine you connect to (files, database)"
+            echo "  Client = this device, the one you are using right now"
+            echo ""
+            echo -e "${C_ACCENT}First time, in this order:${RESET}"
+            echo "  1. p  Send your key to the host. It asks for the host's"
+            echo "        login password once. After that, no password."
+            echo "  2. c  Connect: type user@host, press Enter on each question"
+            echo "        to keep the [default]. Top bar then shows DB: ONLINE."
+            echo "  3. k  Only to share .v512 files: on the host press k, then e,"
+            echo "        and copy the line. Here, press k, then i, and paste it."
+            echo ""
+            echo -e "${C_ACCENT}The four boxes (arrow keys + Enter, or press 1-4):${RESET}"
+            echo "  1 Data Transfer   connect, share files, download, stream"
+            echo "  2 Remote Control  use the host's command line from here"
+            echo "  3 Security Desk   ports, logs, new keys, block an IP"
+            echo "  4 Settings        colors, names, startup code on/off"
+            echo "  q locks ssh-vault and quits. Press ? on any desk for help."
+            ;;
+        data)
+            echo -e "${C_PRIMARY}${BOLD}◈ HELP: DATA TRANSFER & HOSTING DESK${RESET}\n"
+            say_hint "This desk links you to the host and moves files."
+            echo ""
+            echo "  Connect          link to the host (same as c)"
+            echo "  Push Key         one-time setup per host (same as p)"
+            echo "  Pair Vault 512   only for .v512 encrypted files:"
+            echo "                   press e on the host, i on the client"
+            echo "  Host & Publish   run this ON THE HOST. It adds a file"
+            echo "                   that lives on that machine to the list"
+            echo "                   other devices can download from."
+            echo "  Browse Catalog   see the host's list, type an ID number"
+            echo "                   to download. Files land in:"
+            echo "                   $DOWNLOAD_DIR"
+            echo "  Stream Media     play audio/video from the host"
+            echo "                   (needs mpv, ffplay or vlc here)"
+            echo "  Close Tunnel     disconnect from the host"
+            ;;
+        remote)
+            echo -e "${C_PRIMARY}${BOLD}◈ HELP: REMOTE CONTROL DESK${RESET}\n"
+            say_hint "This desk lets you type commands on the host from here."
+            echo ""
+            echo "  Remote Shell     the host's command line. Type exit to"
+            echo "                   come back."
+            echo "  tmux Session     a command line that keeps running if you"
+            echo "                   disconnect. Leave it with Ctrl-b then d."
+            echo "  Request / Approval Gate"
+            echo "                   only matters if the host turned on the"
+            echo "                   approval gate in Settings. The client"
+            echo "                   asks, the host approves, then it works."
+            echo "  Single Command   run one command on the host, see output"
+            echo "  Emergency Revoke cut every connection right now"
+            echo ""
+            echo "  Approval Gate DIRECT (top bar) means no asking is needed."
+            ;;
+        security)
+            echo -e "${C_PRIMARY}${BOLD}◈ HELP: SECURITY DESK${RESET}\n"
+            say_hint "Look here to check things, or when something looks wrong."
+            echo ""
+            echo "  Port Inspector   what is listening; close tunnels"
+            echo "  Saved Hosts      hosts you've connected to and your key"
+            echo "  Traffic Gauge    live network speed (press q to stop)"
+            echo "  Postgres Health  is the host's database answering?"
+            echo "  Device Telemetry CPU, memory and uptime of a machine"
+            echo "  Pair Vault 512   share the .v512 file key (see desk 1)"
+            echo "  Scramble Keys    makes brand-new keys. Afterwards press p"
+            echo "                   for each host and pair .v512 again."
+            echo "                   Older .v512 files still open here."
+            echo "  Re-sign / Ban    new SSH key, block an IP, report, logs"
+            echo ""
+            echo "  Alerts above 0 usually mean Postgres is open to the whole"
+            echo "  network or many half-open connections were seen."
+            ;;
+        settings)
+            echo -e "${C_PRIMARY}${BOLD}◈ HELP: SETTINGS & PROFILE${RESET}\n"
+            say_hint "Changes save as you make them. b goes back."
+            echo ""
+            echo "  Theme / Glyphs   colors; use ASCII if boxes look broken"
+            echo "  Username/Device  the name shown on screen and on new keys"
+            echo "  Bio / Avatar     the text and badge at the top"
+            echo "  Startup 2FA      ask for the 6-digit code at start (ON)"
+            echo "  Approval Gate    host only: clients must ask first"
+            echo "  Tunnel Postgres  database user, name and password that c"
+            echo "                   uses on the host"
+            echo "  Default URI      database used when no host is connected"
+            ;;
+    esac
+}
+
+# ==============================================================================
 # CRYPTO, KEY PAIRING, ROTATION & LOGGING
 # ==============================================================================
 detect_crypto_engine() {
@@ -606,6 +725,11 @@ build_hardened_ssh_opts() {
 wizard_push_ssh_pubkey() {
     ensure_triple_512_keys
     echo -e "${C_PRIMARY}${BOLD}◈ CLIENT SSH PUBLIC KEY & HOST AUTHORIZATION${RESET}\n"
+    say_hint "What this does: copies your key (below) to the host, so later" \
+             "connections log in without a password. Do it once per host." \
+             "It asks for the host's normal login password one time." \
+             "If it asks 'Are you sure you want to continue connecting'," \
+             "type yes. That only happens the first time." ""
     echo -e "${C_ACCENT}Your Client Ed25519 Public Key ($KEY_DIR/id_ed25519.pub):${RESET}"
     if [ -f "$KEY_DIR/id_ed25519.pub" ]; then
         echo -e "${C_WHITE}$(cat "$KEY_DIR/id_ed25519.pub")${RESET}\n"
@@ -632,6 +756,7 @@ wizard_push_ssh_pubkey() {
                     "mkdir -p ~/.ssh && chmod 700 ~/.ssh && grep -qxF '$pub' ~/.ssh/authorized_keys 2>/dev/null || echo '$pub' >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys" && \
                     echo -e "${C_OK}✓ Public key appended to ${target}:~/.ssh/authorized_keys${RESET}"
             fi
+            say_hint "" "If that worked, press c on the dashboard to connect."
         fi
     fi
 }
@@ -639,6 +764,10 @@ wizard_push_ssh_pubkey() {
 wizard_vault_pairing() {
     echo -e "${C_PRIMARY}${BOLD}◈ VAULT 512 SYMMETRIC KEY PAIRING (HOST <-> CLIENT)${RESET}"
     echo -e "${C_MUTED}Host and Client must share the same 512-bit key epoch to encrypt/decrypt .v512 files.${RESET}\n"
+    say_hint "Only needed if you'll share .v512 encrypted files." \
+             "Not needed for connecting, remote shell or plain files." \
+             "Step 1, on the HOST: open this screen, press e, copy the line." \
+             "Step 2, on the CLIENT: open this screen, press i, paste it." ""
     echo -e "[e] Export Host Vault Key Bundle (run on Host, copy to Client)"
     echo -e "[i] Import Host Vault Key Bundle (run on Client, paste from Host)"
     echo -e "[q] Back"
@@ -656,9 +785,13 @@ wizard_vault_pairing() {
             elif command -v xclip >/dev/null 2>&1; then
                 printf "%s" "$bundle" | xclip -selection clipboard 2>/dev/null && echo -e "${C_OK}✓ Copied to X11 clipboard.${RESET}"
             fi
+            say_hint "" "Next: on the client, open Pair Vault 512, press i, paste this." \
+                     "Keep this line private: it opens your .v512 files."
             ;;
         i|I)
             local pasted
+            say_hint "Paste the line the host showed when you pressed e there." \
+                     "This replaces this device's file key. The old one is archived."
             pasted=$(prompt_line "Paste VAULT512_BUNDLE string")
             [ -n "$pasted" ] && import_vault_bundle "$pasted"
             ;;
@@ -667,6 +800,10 @@ wizard_vault_pairing() {
 
 wizard_connect_host() {
     echo -e "${C_PRIMARY}${BOLD}◈ CONNECT TO HOST (ENCRYPTED SSH + POSTGRES TUNNEL)${RESET}"
+    say_hint "Links this device to the host and opens its database for you." \
+             "Type the host as user@host, for example user@192.168.1.20." \
+             "Press Enter on each question to keep the default in [brackets]." \
+             "First time with this host? Press p on the dashboard first."
     if [ -s "$SAVED_PEERS_FILE" ]; then
         echo -e "\n${C_ACCENT}Saved Host Profiles (enter # to quick-connect, or type new user@host):${RESET}"
         local idx=1
@@ -708,6 +845,8 @@ wizard_connect_host() {
             ssh_port=$(prompt_line "SSH Port" "22")
         fi
         label=$(prompt_line "Profile Label" "$target")
+        say_hint "" "The next questions are about the host's database." \
+                 "If you're not sure, press Enter to keep each default."
         rport=$(prompt_line "Remote Postgres Port" "5432")
         lport=$(prompt_line "Local Tunnel Port" "15432")
         db_user=$(prompt_line "Postgres DB User" "$PG_DB_USER")
@@ -752,6 +891,8 @@ wizard_connect_host() {
                 echo -e "${C_WARN}! Tunnel is up, but Postgres did not respond yet (check remote DB/pgpass).${RESET}"
             fi
         fi
+        say_hint "" "Connected. The link stays open until you close it or quit." \
+                 "Next: desk 1 for files, desk 2 for the host's command line."
     else
         clear_tunnel_state
         log_security "ALERT" "Failed SSH tunnel connection to ${target}:${ssh_port}"
@@ -915,14 +1056,19 @@ auth_gate() {
 
         tput cup $((top + 4)) $((left + 3))
         printf "%sFirst-Run Vault Provisioning:%s" "$C_ACCENT" "$RESET"
+        draw_hint_at $((top + 5)) $((left + 3)) $((w - 6)) "Add the secret below to an authenticator app now."
         tput cup $((top + 6)) $((left + 3))
         printf "TOTP Secret: %s%s%s (Save in Authenticator)" "$C_PRIMARY" "$secret" "$RESET"
+        draw_hint_at $((top + 7)) $((left + 3)) $((w - 6)) "Its 6-digit code unlocks ssh-vault from the next start."
         tput cup $((top + 8)) $((left + 3))
         printf "SSH Key FP:  %s%s%s" "$C_ALT" "$(fit_text "$(get_ssh_fp)" $((w - 18)))" "$RESET"
+        draw_hint_at $((top + 9)) $((left + 3)) $((w - 6)) "That is this device's key ID. Nothing to do with it."
         tput cup $((top + 10)) $((left + 3))
         printf "%sURI: otpauth://totp/SSH-Vault:%s?secret=%s%s" "$C_MUTED" "$APP_USERNAME" "$secret" "$RESET"
+        draw_hint_at $((top + 11)) $((left + 3)) $((w - 6)) "(Some apps can read that link instead of the secret.)"
         tput cup $((top + 12)) $((left + 3))
         printf "%sPress Enter to verify identity & unlock dashboard...%s" "$C_OK" "$RESET"
+        draw_hint_at $((top + 13)) $((left + 3)) $((w - 6)) "On the dashboard, press ? any time for help."
         IFS= read -r </dev/tty
         log_security "AUTH" "Initial vault provisioning completed for ${APP_USERNAME}@${APP_DEVICE}"
         return 0
@@ -933,6 +1079,10 @@ auth_gate() {
         printf "%sMaster 512 Key Verified:%s %s" "$C_OK" "$RESET" "$(get_master_fp)"
         tput cup $((top + 8)) $((left + 3))
         printf "%sPress Enter to unlock SSH-Vault Dashboard...%s" "$C_ALT" "$RESET"
+        if [ "$APP_2FA_ENABLED" != "1" ]; then
+            draw_hint_at $((top + 10)) $((left + 3)) $((w - 6)) "The startup code is off. Turn it on in Settings (4)."
+        fi
+        draw_hint_at $((top + 12)) $((left + 3)) $((w - 6)) "On the dashboard, press ? any time for help."
         IFS= read -r </dev/tty
         log_security "AUTH" "Vault unlocked (key-only mode) by ${APP_USERNAME}"
         return 0
@@ -941,6 +1091,11 @@ auth_gate() {
     local secret expected_code=""
     secret=$(cat "$TOTP_SECRET_FILE" 2>/dev/null || echo "")
     expected_code=$(compute_totp "$secret" 2>/dev/null || echo "")
+
+    if [ -n "$expected_code" ]; then
+        draw_hint_at $((top + 12)) $((left + 3)) $((w - 6)) "The code is in your authenticator app under SSH-Vault."
+        draw_hint_at $((top + 13)) $((left + 3)) $((w - 6)) "It changes every 30 seconds. 3 wrong codes closes this."
+    fi
 
     local attempts=0
     while [ "$attempts" -lt 3 ]; do
@@ -989,6 +1144,15 @@ dashboard_data_transfer() {
         "Browse Hosted Catalog, Download & Auto-Decrypt"
         "Stream Hosted Media Directly Over SSH Pipe"
         "Close Active SSH Data Tunnel"
+    )
+    local -a hints=(
+        "Link to the host. First time? Do Push Key first."
+        "Once per host: copies your key, asks its password once."
+        "Only for .v512 files: e on the host, then i here."
+        "Run on the host: lists a file there for others to get."
+        "See the host's file list; type an ID to download it."
+        "Play audio/video from the host. Not for .v512 files."
+        "Disconnect from the host."
     )
 
     while true; do
@@ -1058,8 +1222,9 @@ dashboard_data_transfer() {
             ((l_row++))
         done < <(tail -n 5 "$SECURITY_LOG" 2>/dev/null)
 
+        draw_hint_line $((TERM_LINES - 3)) "${hints[$sel]}"
         tput cup $((TERM_LINES - 2)) 1
-        printf "%s ↑/↓ %s Select  %s Enter %s Execute  %s b %s Back to Main Dashboard" "$BG_KEY" "$RESET" "$BG_KEY" "$RESET" "$BG_KEY" "$RESET"
+        printf "%s ↑/↓ %s Select  %s Enter %s Execute  %s b %s Back  %s ? %s Help" "$BG_KEY" "$RESET" "$BG_KEY" "$RESET" "$BG_KEY" "$RESET" "$BG_KEY" "$RESET"
         tput cup $((TERM_LINES - 1)) 1
         printf "%s" "$(fit_text "$STATUS_MSG" $((TERM_COLS - 2)))"
         STATUS_MSG=""
@@ -1070,6 +1235,7 @@ dashboard_data_transfer() {
             UP|k|K)   sel=$(( (sel - 1 + ${#items[@]}) % ${#items[@]} )) ;;
             DOWN|j|J) sel=$(( (sel + 1) % ${#items[@]} )) ;;
             b|B|ESC|q|Q) return ;;
+            "?") exit_tui; clear; show_help data; pause_screen; enter_tui ;;
             ENTER)
                 exit_tui; clear
                 case "$sel" in
@@ -1080,6 +1246,10 @@ dashboard_data_transfer() {
                         local uri
                         uri=$(get_active_pg_uri)
                         echo -e "${C_PRIMARY}${BOLD}◈ HOST & SEAL FILE / FOLDER / MEDIA${RESET}"
+                        say_hint "Use this on the machine that keeps the file (the host)." \
+                                 "It adds the file to the list other devices download from." \
+                                 "Saying y to encrypt makes a .v512 copy that only paired" \
+                                 "devices can open. Type a full path, e.g. $HOME/Music/song.mp3"
                         if [ -z "$uri" ]; then
                             uri=$(prompt_line "Postgres URI" "postgresql://${PG_DB_USER}@127.0.0.1:5432/${PG_DB_NAME}")
                             PG_URL="$uri"
@@ -1139,6 +1309,9 @@ dashboard_data_transfer() {
                         if [ -z "$uri" ] || ! command -v psql >/dev/null 2>&1; then
                             echo -e "${C_WARN}Connect to a host first so the Postgres catalog is reachable.${RESET}"
                         else
+                            say_hint "Files the host has shared. Type the number in the id column" \
+                                     "to download it to $DOWNLOAD_DIR" \
+                                     ".v512 files unlock by themselves if you paired with the host."
                             run_psql "$uri" -c "SELECT id, owner, item_name, item_type, encrypted_512, key_epoch, size_bytes FROM hosted_items ORDER BY id DESC;" || true
                             local did
                             did=$(prompt_line "Enter Item ID to download (blank to cancel)")
@@ -1183,6 +1356,8 @@ dashboard_data_transfer() {
                         local uri
                         uri=$(get_active_pg_uri)
                         echo -e "${C_PRIMARY}${BOLD}◈ STREAM MEDIA OVER ENCRYPTED SSH PIPE${RESET}\n"
+                        say_hint "Plays a song or video straight from the host, without saving it." \
+                                 "Needs mpv, ffplay or vlc on this device. Type the id to play." ""
                         if [ -n "$uri" ] && [ -n "$ACTIVE_TUNNEL_TARGET" ] && command -v psql >/dev/null 2>&1; then
                             run_psql "$uri" -c "SELECT id, item_name, encrypted_512, size_bytes FROM hosted_items WHERE item_type='media' ORDER BY id DESC;" || true
                             local mid
@@ -1264,6 +1439,14 @@ dashboard_remote_control() {
         "Dispatch Single Audited Remote Command"
         "Emergency Revoke & Terminate Remote Sessions"
     )
+    local -a hints=(
+        "Use the host's command line here. Type exit to leave."
+        "A host command line that keeps running if you disconnect."
+        "Ask the host for permission. Only if its gate is ENFORCED."
+        "On the host: approve or deny requests from other devices."
+        "Run one command on the host and see what it prints."
+        "Emergency: cut every link to every host right now."
+    )
 
     while true; do
         get_term_size
@@ -1296,8 +1479,9 @@ dashboard_remote_control() {
             ((row += 2))
         done
 
+        draw_hint_line $((TERM_LINES - 3)) "${hints[$sel]}"
         tput cup $((TERM_LINES - 2)) 1
-        printf "%s ↑/↓ %s Select  %s Enter %s Launch  %s b %s Back to Main Dashboard" "$BG_KEY" "$RESET" "$BG_KEY" "$RESET" "$BG_KEY" "$RESET"
+        printf "%s ↑/↓ %s Select  %s Enter %s Launch  %s b %s Back  %s ? %s Help" "$BG_KEY" "$RESET" "$BG_KEY" "$RESET" "$BG_KEY" "$RESET" "$BG_KEY" "$RESET"
         tput cup $((TERM_LINES - 1)) 1
         printf "%s" "$(fit_text "$STATUS_MSG" $((TERM_COLS - 2)))"
         STATUS_MSG=""
@@ -1308,6 +1492,7 @@ dashboard_remote_control() {
             UP|k|K)   sel=$(( (sel - 1 + ${#items[@]}) % ${#items[@]} )) ;;
             DOWN|j|J) sel=$(( (sel + 1) % ${#items[@]} )) ;;
             b|B|ESC|q|Q) return ;;
+            "?") exit_tui; clear; show_help remote; pause_screen; enter_tui ;;
             ENTER)
                 exit_tui; clear
                 build_hardened_ssh_opts "ssh"
@@ -1317,6 +1502,7 @@ dashboard_remote_control() {
                             local target="${ACTIVE_TUNNEL_TARGET}"
                             [ -z "$target" ] && target=$(prompt_line "Remote SSH target (user@host)")
                             if [ -n "$target" ]; then
+                                say_hint "Opening the host's command line. Type exit to come back here."
                                 log_security "REMOTE" "Opening interactive hardened shell -> $target"
                                 if [ "$DRY_RUN" -eq 1 ]; then
                                     echo -e "${C_WARN}[DRY-RUN] ssh ${SSH_HARDENED_OPTS[*]} $target${RESET}"
@@ -1334,6 +1520,8 @@ dashboard_remote_control() {
                             local sess
                             sess=$(prompt_line "tmux session name" "orangevault")
                             if [ -n "$target" ]; then
+                                say_hint "To leave but keep it running: press Ctrl-b, then d." \
+                                         "Use the same session name later to pick up where you left off."
                                 log_security "REMOTE" "Attaching tmux '$sess' on $target"
                                 if [ "$DRY_RUN" -eq 1 ]; then
                                     echo -e "${C_WARN}[DRY-RUN] ssh -t ${SSH_HARDENED_OPTS[*]} $target 'tmux new -As $sess'${RESET}"
@@ -1349,6 +1537,9 @@ dashboard_remote_control() {
                         uri=$(get_active_pg_uri)
                         if [ -n "$uri" ] && command -v psql >/dev/null 2>&1; then
                             local mode cmd
+                            say_hint "Only needed when the host has its Approval Gate ON." \
+                                     "Pick the mode you want to use; the host then approves it." \
+                                     "After approval, open that option again from this desk."
                             mode=$(prompt_line "Session mode (shell / tmux / command)" "shell")
                             cmd=$(prompt_line "Optional command payload" "")
                             run_psql "$uri" -c "INSERT INTO remote_requests (requester, session_mode, command_payload, status) VALUES ('${APP_USERNAME//\'/\'\'}', '${mode//\'/\'\'}', '${cmd//\'/\'\'}', 'pending');"
@@ -1364,6 +1555,8 @@ dashboard_remote_control() {
                         uri=$(get_active_pg_uri)
                         if [ -n "$uri" ] && command -v psql >/dev/null 2>&1; then
                             echo -e "${C_ACCENT}${BOLD}Incoming Remote Control Requests:${RESET}\n"
+                            say_hint "Use this on the host. Press a, then type the id to let that" \
+                                     "device in, or d to say no. pending = waiting for you." ""
                             run_psql "$uri" -c "SELECT id, requester, session_mode, command_payload, status, requested_at FROM remote_requests ORDER BY id DESC LIMIT 12;" || true
                             echo -e "\n[a] Approve ID   [d] Deny ID   [q] Back"
                             local ch rid
@@ -1388,6 +1581,8 @@ dashboard_remote_control() {
                             local target="${ACTIVE_TUNNEL_TARGET}"
                             [ -z "$target" ] && target=$(prompt_line "Remote SSH target (user@host)")
                             local rcmd
+                            say_hint "Type one command, e.g. df -h. It runs on the host and the" \
+                                     "result prints here."
                             rcmd=$(prompt_line "Single command to execute remotely")
                             if [ -n "$target" ] && [ -n "$rcmd" ]; then
                                 log_security "REMOTE_CMD" "Target=$target Cmd=$rcmd"
@@ -1431,6 +1626,16 @@ dashboard_security() {
         "Scramble Keys (Triple-Layer 512 Epoch Rotation)"
         "Force New Key Signing & Ban / Block / Report Malicious IP"
     )
+    local -a hints=(
+        "See what's listening; close tunnels or stop a program."
+        "Hosts you've connected to, their keys, and your own key."
+        "Live upload and download speed. Press q to stop it."
+        "Check the host's database answers, and who is using it."
+        "CPU, memory and uptime of the host, or of this device."
+        "Share the .v512 file key: e on the host, i on the client."
+        "New keys now. Afterwards press p per host and re-pair."
+        "New SSH key, block an IP, write a report, or read logs."
+    )
 
     while true; do
         get_term_size
@@ -1466,8 +1671,9 @@ dashboard_security() {
             ((row += step))
         done
 
+        draw_hint_line $((TERM_LINES - 3)) "${hints[$sel]}"
         tput cup $((TERM_LINES - 2)) 1
-        printf "%s ↑/↓ %s Select  %s Enter %s Inspect/Execute  %s b %s Back to Main Dashboard" "$BG_KEY" "$RESET" "$BG_KEY" "$RESET" "$BG_KEY" "$RESET"
+        printf "%s ↑/↓ %s Select  %s Enter %s Inspect/Execute  %s b %s Back  %s ? %s Help" "$BG_KEY" "$RESET" "$BG_KEY" "$RESET" "$BG_KEY" "$RESET" "$BG_KEY" "$RESET"
         tput cup $((TERM_LINES - 1)) 1
         printf "%s" "$(fit_text "$STATUS_MSG" $((TERM_COLS - 2)))"
         STATUS_MSG=""
@@ -1478,6 +1684,7 @@ dashboard_security() {
             UP|k|K)   sel=$(( (sel - 1 + ${#items[@]}) % ${#items[@]} )) ;;
             DOWN|j|J) sel=$(( (sel + 1) % ${#items[@]} )) ;;
             b|B|ESC|q|Q) return ;;
+            "?") exit_tui; clear; show_help security; pause_screen; enter_tui ;;
             ENTER)
                 exit_tui; clear
                 case "$sel" in
@@ -1485,6 +1692,7 @@ dashboard_security() {
                         echo -e "${C_ALT}${BOLD}◈ LISTENING PORTS & ACTIVE CONNECTIONS${RESET}\n"
                         command -v ss >/dev/null 2>&1 && ss -tulnp 2>/dev/null || netstat -tuln 2>/dev/null || true
                         echo -e "\n${C_ACCENT}Actions:${RESET} [c] Close all local vault tunnels  [k] Kill PID  [q] Back"
+                        say_hint "k stops a program by its pid number (shown as pid= in the list)."
                         local c
                         read -rsn1 c </dev/tty
                         if [[ "$c" =~ ^[Cc]$ ]]; then
@@ -1507,6 +1715,8 @@ dashboard_security() {
                         echo -e "\n${C_ACCENT}Pinned Host Keys ($KNOWN_HOSTS_FILE):${RESET}"
                         [ -s "$KNOWN_HOSTS_FILE" ] && awk '{print "  " $1 " (" $2 ")"}' "$KNOWN_HOSTS_FILE" || echo "  (None pinned)"
                         echo -e "\n[p] Push/View Client SSH Public Key  [r] Remove saved profile #  [q] Back"
+                        say_hint "Pinned host keys are how ssh-vault knows it's the same host as" \
+                                 "last time. r removes a saved host by its number above."
                         local c
                         read -rsn1 c </dev/tty
                         printf "\n"
@@ -1586,11 +1796,20 @@ dashboard_security() {
                     6)
                         echo -e "${C_PRIMARY}${BOLD}⚡ SCRAMBLE KEYS (TRIPLE-LAYER 512 EPOCH ROTATION)${RESET}\n"
                         scramble_all_keys
+                        if [ "$DRY_RUN" -eq 0 ]; then
+                            say_hint "" "This device now has a new file key and a new SSH key." \
+                                     "Next: press p on the dashboard for each host (they don't know" \
+                                     "the new key yet), and pair .v512 again with your other devices." \
+                                     "Older .v512 files still open on this device."
+                        fi
                         pause_screen
                         ;;
                     7)
                         echo -e "${C_ERR}${BOLD}◈ KEY RE-SIGNING & INTRUDER RESPONSE${RESET}\n"
                         echo -e "[s] Force New Ed25519 Key Signing   [b] Ban & Block IP   [r] File Incident Report   [l] View Logs"
+                        say_hint "After s, press p on the dashboard for each host again." \
+                                 "b blocks an IP address from reaching this device. r writes a" \
+                                 "note in your incident log. l shows recent security events."
                         local ch
                         read -rsn1 ch </dev/tty
                         printf "\n"
@@ -1654,6 +1873,16 @@ dashboard_settings() {
         "Configure Tunnel Postgres Role, Database & Password"
         "Configure Default Local Postgres URI"
     )
+    local -a hints=(
+        "Each Enter switches to the next color scheme."
+        "Use ASCII if you see boxes or ? instead of symbols."
+        "The name shown on screen and put on new keys."
+        "The short text and badge shown at the top."
+        "Ask for the 6-digit code at start (ON) or not (OFF)."
+        "Host only: other devices must ask before remote use."
+        "Database login that c uses on the host."
+        "Database used when no host is connected."
+    )
 
     while true; do
         get_term_size
@@ -1689,8 +1918,9 @@ dashboard_settings() {
             ((row += step))
         done
 
+        draw_hint_line $((TERM_LINES - 3)) "${hints[$sel]}"
         tput cup $((TERM_LINES - 2)) 1
-        printf "%s ↑/↓ %s Select  %s Enter %s Modify  %s b %s Save & Back to Main Dashboard" "$BG_KEY" "$RESET" "$BG_KEY" "$RESET" "$BG_KEY" "$RESET"
+        printf "%s ↑/↓ %s Select  %s Enter %s Modify  %s b %s Save & Back  %s ? %s Help" "$BG_KEY" "$RESET" "$BG_KEY" "$RESET" "$BG_KEY" "$RESET" "$BG_KEY" "$RESET"
         tput cup $((TERM_LINES - 1)) 1
         printf "%s" "$(fit_text "$STATUS_MSG" $((TERM_COLS - 2)))"
         STATUS_MSG=""
@@ -1701,6 +1931,7 @@ dashboard_settings() {
             UP|k|K)   sel=$(( (sel - 1 + ${#items[@]}) % ${#items[@]} )) ;;
             DOWN|j|J) sel=$(( (sel + 1) % ${#items[@]} )) ;;
             b|B|ESC|q|Q) save_profile; return ;;
+            "?") exit_tui; clear; show_help settings; pause_screen; enter_tui ;;
             ENTER)
                 case "$sel" in
                     0)
@@ -1881,6 +2112,15 @@ draw_main_dashboard() {
     tput cup $((sys_top + 6)) $((right_x + 2))
     printf "%s%s%s" "$C_MUTED" "$(fit_text "• 2FA: $([ "$APP_2FA_ENABLED" = "1" ] && echo "ON" || echo "OFF") | Gate: $([ "$APP_REQUIRE_APPROVAL" = "1" ] && echo "ON" || echo "OFF") | v${APP_VERSION}" "$card_inner")" "$RESET"
 
+    # Guide line, only when the row between the boxes and the key bar is free
+    if [ $((sys_top + sys_h)) -le $((TERM_LINES - 3)) ]; then
+        if [ -n "$ACTIVE_TUNNEL_TARGET" ]; then
+            draw_hint_line $((TERM_LINES - 3)) "Connected. Open box 1 for files or 2 for a command line."
+        else
+            draw_hint_line $((TERM_LINES - 3)) "First time: press p, then c. Press ? to learn more."
+        fi
+    fi
+
     tput cup $((TERM_LINES - 2)) 1
     printf "%s c %s Connect  %s p %s Push Key  %s k %s Pair 512  %s 1-4 %s Desk  %s q %s Lock" \
         "$BG_KEY" "$RESET" "$BG_KEY" "$RESET" "$BG_KEY" "$RESET" "$BG_KEY" "$RESET" "$BG_KEY" "$RESET"
@@ -1904,7 +2144,7 @@ if [ "$SHOW_STATUS" -eq 1 ]; then
     exit 0
 fi
 
-STATUS_MSG="${C_ALT}✦ Authenticated. Press [c] to Connect Host, [p] Push SSH Key, or [k] Pair 512.${RESET}"
+STATUS_MSG="${C_ALT}✦ Unlocked. New? Press p, then c. ? = help.${RESET}"
 auth_gate
 
 SELECTED=0
@@ -1914,7 +2154,7 @@ while true; do
     case "$key" in
         LEFT|h|H)  SELECTED=$(( (SELECTED % 2 == 1) ? SELECTED - 1 : SELECTED + 1 )) ;;
         RIGHT|l|L) SELECTED=$(( (SELECTED % 2 == 0) ? SELECTED + 1 : SELECTED - 1 )) ;;
-        UP|k|K)    SELECTED=$(( (SELECTED - 2 + 4) % 4 )) ;;
+        UP)        SELECTED=$(( (SELECTED - 2 + 4) % 4 )) ;;
         DOWN|j|J)  SELECTED=$(( (SELECTED + 2) % 4 )) ;;
         c|C) exit_tui; clear; wizard_connect_host; pause_screen; enter_tui ;;
         p|P) exit_tui; clear; wizard_push_ssh_pubkey; pause_screen; enter_tui ;;
@@ -1923,6 +2163,7 @@ while true; do
         2) SELECTED=1; dashboard_remote_control ;;
         3) SELECTED=2; dashboard_security ;;
         4) SELECTED=3; dashboard_settings ;;
+        "?") exit_tui; clear; show_help main; pause_screen; enter_tui ;;
         ENTER)
             case "$SELECTED" in
                 0) dashboard_data_transfer ;;
