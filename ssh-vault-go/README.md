@@ -4,7 +4,29 @@ The Go rewrite of `ssh-vault`, built in phases from the design doc. This
 folder does not replace the bash `ssh-vault` yet: the store still ships the
 bash script until the last phase.
 
-## Phase 4: sealed links between clients (this version)
+## Phase 5: remote control, Door 3 (this version)
+
+A host can open a shell, a tmux session or single commands on a client, only
+after that client's person says yes. Nobody can control a host.
+
+- On the Doors screen the host presses `r` for a remote control session, then
+  `a` to make a code. Pairing, the check code and the three holes work as for
+  file transfer, and the code only opens remote control.
+- Once joined, the client is asked "Let <host> control this device?" Nothing
+  runs there until it says yes.
+- The host then presses `h` for a shell, `t` for tmux (it keeps running after
+  you leave) or `c` for one command. The client runs them itself in a
+  terminal, with `SSH_VAULT_REMOTE=1` set. `Ctrl-]` brings the host back.
+- While control is on, a red bar shows on every screen of the client. `!` on
+  any screen ends it at once and stops everything the host opened.
+- It also ends after 15 idle minutes or 8 hours (Settings on the client), and
+  keys change every 60 seconds or 64 MiB.
+- The client's security log gets each shell opened and ended and each
+  command's text. Keystrokes inside a shell are not logged.
+- A remote control session carries nothing else: no file transfers, no
+  sealed links, no SSH to the host.
+
+## Phase 4: sealed links between clients
 
 Two clients in the same session can send each other files over a sealed
 link (`l` on the Doors screen). The host carries the link but can't read it.
@@ -45,7 +67,7 @@ link through the three-hole door, with no root and nothing kept after.
   Postgres (`g`) and push its key (`p`). Those use OpenSSH, inside the door,
   to the host's own sshd on 127.0.0.1 (port 22, or 8022 in Termux).
 - A host needs its Postgres URI set in Settings. Nobody can control a host.
-  Remote control of a client that agrees (phase 5, Door 3) comes next.
+  Remote control of a client that agrees is Door 3 (phase 5, above).
 
 ## Phase 2: Door 1
 

@@ -10,8 +10,8 @@
 │ j  Join a host with its one-time code        │ │                                 │
 │    Same network only, for now.               │ │                                 │
 │                                              │ │                                 │
-│ r  Remote control (Door 3) comes later       │ │                                 │
-│                                              │ │                                 │
+│ r  Host a remote control session here        │ │                                 │
+│    A client that agrees lets you open a s... │ │                                 │
 │                                              │ │                                 │
 │                                              │ │                                 │
 │                                              │ │                                 │
@@ -22,4 +22,4 @@
 │                                              │ │                                 │
 ╰──────────────────────────────────────────────╯ ╰─────────────────────────────────╯
  Tip: A session lasts until it is closed. Keys never outlive it.
-  o  Host   j  Join   b  Back   ?  Help
+  o  Host   r  Remote   j  Join   b  Back   ?  Help

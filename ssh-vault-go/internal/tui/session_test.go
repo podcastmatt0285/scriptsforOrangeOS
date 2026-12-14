@@ -264,3 +264,71 @@ func TestDoorsScreenSealedLink(t *testing.T) {
 		t.Fatalf("narrow key bar is cut:\n%s", got)
 	}
 }
+
+// Door 3 as the screens show it: r opens a control session, the client is
+// asked on its screen, the host sees who it may control, the client shows
+// the red bar on every screen, and ! ends it at once.
+func TestDoorsScreenRemoteControl(t *testing.T) {
+	hm := fixedModel(t)
+	h := hm.env
+	h.DoorStore = &memHoles{}
+	pc, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.S.GatePort = pc.LocalAddr().(*net.UDPAddr).Port
+	pc.Close()
+	hm.scr = scrSession
+	screenHas(t, hm, "r  Host a remote control session here", "r  Remote")
+	press(hm, "r")
+	defer h.CloseSession("test over")
+	screenHas(t, hm, "Mode: Remote control", "must agree on its own screen")
+
+	code, _, err := h.AddSessionClient("phone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cm := fixedModel(t)
+	cm.env.S.Device = "phone"
+	run, err := cm.env.StartJoin("127.0.0.1:"+strconv.Itoa(h.S.GatePort), code)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go run()
+	t.Cleanup(func() { cm.env.CloseSession("test over") })
+	eventually(t, "the host's question", func() bool { return h.Door.Pending() != nil })
+	screenHas(t, hm, "Let phone in?")
+	press(hm, "y")
+	eventually(t, "phone's question", func() bool { return cm.env.Door.Pending() != nil })
+	cm.scr = scrSession
+	screenHas(t, cm, "Let pixel control this device?", "shell, tmux and single commands on phone",
+		"for up to 8 hours", "Press ! on any screen")
+	screenHas(t, hm, "deciding", "waiting on a yes")
+	press(cm, "!") // nothing to end yet: the question takes the key
+	if cm.env.Door == nil {
+		t.Fatal("! did something before the yes")
+	}
+	press(cm, "y")
+	eventually(t, "the host to see the yes", func() bool { return len(h.Door.View().Controllable) == 1 })
+	screenHas(t, hm, "you control", "h shell  t tmux  c one command", "h  Shell", "t  tmux", "c  Cmd")
+	screenHas(t, cm, "pixel may control this device until", "or at once if you press !", "!  End now")
+	// The bar shows on every screen.
+	cm.scr = scrMain
+	screenHas(t, cm, "⚠ PIXEL CAN CONTROL THIS DEVICE until", "press ! to end it now")
+	if got := cm.Frame(64, 22).Plain(); !strings.Contains(got, "press ! to end") {
+		t.Fatalf("narrow bar is cut:\n%s", got)
+	}
+	// Remote use counts as use for the idle lock.
+	if u := cm.env.ControlLastUse(); u.IsZero() {
+		t.Fatal("no last use while controlled")
+	}
+	press(cm, "!")
+	if cm.env.Door != nil || cm.env.BeingControlled() {
+		t.Fatal("! didn't end control")
+	}
+	screenHas(t, cm, "Ended pixel's control of this device")
+	if strings.Contains(cm.Frame(84, 26).Plain(), "CAN CONTROL") {
+		t.Fatal("the bar stayed after ending control")
+	}
+	eventually(t, "the host to lose phone", func() bool { return len(h.Door.View().Controllable) == 0 })
+}

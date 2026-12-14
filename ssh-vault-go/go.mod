@@ -4,6 +4,7 @@ go 1.26.0
 
 require (
 	github.com/charmbracelet/bubbletea v1.3.11
+	github.com/creack/pty v1.1.24
 	github.com/flynn/noise v1.1.0
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/quic-go/quic-go v0.66.0

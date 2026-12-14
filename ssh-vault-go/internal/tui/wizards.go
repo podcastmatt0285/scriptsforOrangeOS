@@ -1156,8 +1156,13 @@ func (m *Model) doorSettings(c *Console) {
 	s.RekeyMinMiB = num("New keys after at least this many MiB", s.RekeyMinMiB, 1, 1024)
 	s.RekeyMaxMiB = num("and at most this many MiB", s.RekeyMaxMiB, s.RekeyMinMiB, 1024)
 	s.SSHDPort = num("This device's own sshd port", s.SSHDPort, 1, 65535)
+	c.Hint("", "Remote control (Door 3):")
+	s.RCRekeySeconds = num("New keys every this many seconds when hosting", s.RCRekeySeconds, 15, 600)
+	s.RCIdleMinutes = num("Control of this device ends after this many idle minutes", s.RCIdleMinutes, 1, 1440)
+	s.RCMaxMinutes = num("and after this many minutes in total", s.RCMaxMinutes, 1, 1440)
 	_ = e.SaveSettings()
-	m.setStatus(fmt.Sprintf("✓ Door: UDP %d, codes %d min, new keys every %d-%d MiB.", s.GatePort, s.CodeMinutes, s.RekeyMinMiB, s.RekeyMaxMiB))
+	m.setStatus(fmt.Sprintf("✓ Door: UDP %d, codes %d min, new keys every %d-%d MiB, or %d s when controlling.",
+		s.GatePort, s.CodeMinutes, s.RekeyMinMiB, s.RekeyMaxMiB, s.RCRekeySeconds))
 }
 
 func idleText(n int) string {

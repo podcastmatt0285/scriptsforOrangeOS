@@ -133,8 +133,19 @@ func showHelp(c *Console, topic, downloads string) {
 			"  x  leave the session")
 		acc("Every transfer is asked about on both devices:")
 		p("  y allows it, n refuses. No answer counts as no.",
-			"  Received files land in: "+downloads,
-			"  Nobody can control a host. Remote control of a client",
-			"  that agrees comes with Door 3 later.")
+			"  Received files land in: "+downloads)
+		acc("Remote control (Door 3):")
+		p("  r  on the host: open a remote control session and make",
+			"     a code (a) for the client to control. Nobody can",
+			"     control a host.",
+			"  The client is asked on its own screen whether the host",
+			"  may control it. Nothing runs there until it says yes.",
+			"  Then the host has h a shell, t a tmux session (it keeps",
+			"  running when you leave) and c one command. Ctrl-] comes",
+			"  back from a shell. Keys change every minute.",
+			"  On the controlled client a red bar shows on every screen,",
+			"  every shell and command goes in its security log, and",
+			"  ! ends it at once. It also ends after the idle and total",
+			"  limits in Settings (15 minutes idle, 8 hours by default).")
 	}
 }

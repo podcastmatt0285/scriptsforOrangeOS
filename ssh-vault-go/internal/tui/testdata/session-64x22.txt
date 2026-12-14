@@ -10,12 +10,12 @@
 │ j  Join a host with its one-ti... │ │                        │
 │    Same network only, for now.    │ │                        │
 │                                   │ │                        │
-│ r  Remote control (Door 3) com... │ │                        │
-│                                   │ │                        │
+│ r  Host a remote control sessi... │ │                        │
+│    A client that agrees lets y... │ │                        │
 │                                   │ │                        │
 │                                   │ │                        │
 │                                   │ │                        │
 │                                   │ │                        │
 ╰───────────────────────────────────╯ ╰────────────────────────╯
  Tip: A session lasts until it is closed. Keys never outlive...
-  o  Host   j  Join   b  Back   ?  Help
+  o  Host   r  Remote   j  Join   b  Back   ?  Help
