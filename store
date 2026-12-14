@@ -177,6 +177,40 @@ remove_installed_version() {
     mv "$tmp" "$VERSIONS_FILE"
 }
 
+# machine_type prints this machine's build name for scripts that ship a
+# compiled program (linux-amd64, linux-arm64 or android-arm64), or nothing
+# when there is no build for it.
+machine_type() {
+    local os arch
+    case "$(uname -s 2>/dev/null)" in
+        Linux) ;;
+        *) return 0 ;;
+    esac
+    if [ -n "${TERMUX_VERSION:-}" ] || [ "$(uname -o 2>/dev/null)" = "Android" ] || [[ "${PREFIX:-}" == *com.termux* ]]; then
+        os="android"
+    else
+        os="linux"
+    fi
+    case "$(uname -m 2>/dev/null)" in
+        x86_64|amd64) arch="amd64" ;;
+        aarch64|arm64|armv8*) arch="arm64" ;;
+        *) return 0 ;;
+    esac
+    [ "$os" = "android" ] && [ "$arch" != "arm64" ] && return 0
+    printf "%s-%s" "$os" "$arch"
+}
+
+# binary_name turns a store.json binary_asset pattern into this machine's
+# asset name, or nothing when the script has no binary or this machine has
+# no build.
+binary_name() {
+    local pattern="$1" machine
+    [ -z "$pattern" ] && return 0
+    machine=$(machine_type)
+    [ -z "$machine" ] && return 0
+    printf "%s" "${pattern//\{machine\}/$machine}"
+}
+
 fetch_registry() {
     local json
     json=$(http_get "$STORE_REGISTRY_URL")
@@ -203,6 +237,7 @@ parse_registry() {
                         else if (key == "description") desc = val
                         else if (key == "tag_prefix") prefix = val
                         else if (key == "asset_name") asset = val
+                        else if (key == "binary_asset") binary = val
                         got_key = 0; key = ""
                     } else { key = val; got_key = 2 }
                     val = ""
@@ -212,9 +247,9 @@ parse_registry() {
                 else if (c == ":" && got_key == 2) { got_key = 1 }
                 else if (c == "{") {
                     depth++; got_key = 0
-                    if (depth == 2) { name=""; desc=""; prefix=""; asset="" }
+                    if (depth == 2) { name=""; desc=""; prefix=""; asset=""; binary="" }
                 } else if (c == "}") {
-                    if (depth == 2 && name != "") print name "|" desc "|" prefix "|" asset
+                    if (depth == 2 && name != "") print name "|" desc "|" prefix "|" asset "|" binary
                     depth--; got_key = 0
                 } else if (c == "," || c == "]") { got_key = 0 }
             }
@@ -280,8 +315,8 @@ get_latest_release() {
 }
 
 install_or_update_script() {
-    local name="$1" tag_prefix="$2" asset_name="$3" releases_json="${4:-}"
-    local release_info latest_ver dl_url tmp_file
+    local name="$1" tag_prefix="$2" asset_name="$3" releases_json="${4:-}" binary_pattern="${5:-}"
+    local release_info latest_ver dl_url tmp_file bin_name bin_info bin_url bin_tmp
 
     [[ "$name" =~ ^[A-Za-z0-9._-]+$ ]] || { STATUS_MSG="${C_ERR}✗ Invalid script name: ${name}${RESET}"; return 1; }
 
@@ -293,24 +328,68 @@ install_or_update_script() {
 
     latest_ver="${release_info%%|*}"
     dl_url="${release_info#*|}"
-    tmp_file=$(mktemp)
 
-    if http_download "$dl_url" "$tmp_file" && [ -s "$tmp_file" ]; then
-        chmod +x "$tmp_file"
-        mv "$tmp_file" "$STORE_DIR/$name"
-        set_installed_version "$name" "$latest_ver"
-        STATUS_MSG="${C_OK}✓ Installed ${C_WHITE}${name}${C_OK} v${latest_ver}!${RESET}"
-    else
+    # A script that ships a compiled program has one asset per machine
+    # type in the same release. Older releases without one install as before.
+    bin_url=""
+    if [ -n "$binary_pattern" ]; then
+        bin_name=$(binary_name "$binary_pattern")
+        if [ -z "$bin_name" ]; then
+            STATUS_MSG="${C_ERR}✗ ${name} has no build for this machine ($(uname -s 2>/dev/null) $(uname -m 2>/dev/null)).${RESET}"
+            return 1
+        fi
+        [[ "$bin_name" =~ ^[A-Za-z0-9._-]+$ ]] || { STATUS_MSG="${C_ERR}✗ Invalid binary name: ${bin_name}${RESET}"; return 1; }
+        [ -z "$releases_json" ] && releases_json=$(http_get "https://api.github.com/repos/${GITHUB_REPO}/releases?per_page=100")
+        bin_info=$(get_latest_release "${tag_prefix}${latest_ver}" "$bin_name" "$releases_json")
+        # Only the exact same release counts, not a newer tag that starts the same way.
+        if [ -n "$bin_info" ] && [ -z "${bin_info%%|*}" ]; then
+            bin_url="${bin_info#*|}"
+        fi
+    fi
+
+    tmp_file=$(mktemp)
+    if ! http_download "$dl_url" "$tmp_file" || [ ! -s "$tmp_file" ]; then
         rm -f "$tmp_file"
         STATUS_MSG="${C_ERR}✗ Download failed for ${name}.${RESET}"
         return 1
     fi
+
+    if [ -n "$bin_url" ]; then
+        mkdir -p "$STORE_DIR/.bin"
+        bin_tmp=$(mktemp "$STORE_DIR/.bin/.download.XXXXXX")
+        if ! http_download "$bin_url" "$bin_tmp" || [ ! -s "$bin_tmp" ]; then
+            rm -f "$tmp_file" "$bin_tmp"
+            STATUS_MSG="${C_ERR}✗ Download failed for ${name} (${bin_name}).${RESET}"
+            return 1
+        fi
+        chmod 755 "$bin_tmp"
+        mv "$bin_tmp" "$STORE_DIR/.bin/$bin_name"
+    fi
+
+    chmod +x "$tmp_file"
+    mv "$tmp_file" "$STORE_DIR/$name"
+    set_installed_version "$name" "$latest_ver"
+    STATUS_MSG="${C_OK}✓ Installed ${C_WHITE}${name}${C_OK} v${latest_ver}!${RESET}"
+}
+
+# remove_script_files deletes an installed script and any compiled program
+# it shipped for any machine type.
+remove_script_files() {
+    local name="$1" binary_pattern="${2:-}" m f
+    [[ "$name" =~ ^[A-Za-z0-9._-]+$ ]] || return 1
+    rm -f "$STORE_DIR/$name"
+    [ -z "$binary_pattern" ] && return 0
+    for m in linux-amd64 linux-arm64 android-arm64; do
+        f="${binary_pattern//\{machine\}/$m}"
+        [[ "$f" =~ ^[A-Za-z0-9._-]+$ ]] && rm -f "$STORE_DIR/.bin/$f"
+    done
+    return 0
 }
 
 # ==============================================================================
 # CATALOG STATE & FILTERING
 # ==============================================================================
-declare -a NAMES=() DESCS=() PREFIXES=() ASSETS=() CUR_VERS=() LATEST_VERS=()
+declare -a NAMES=() DESCS=() PREFIXES=() ASSETS=() BINARIES=() CUR_VERS=() LATEST_VERS=()
 declare -a FILTERED_IDX=()
 RELEASES_JSON=""
 STATUS_MSG=""
@@ -357,7 +436,7 @@ rebuild_filtered() {
 
 load_catalog_from_data() {
     local reg_json="$1" rel_json="$2" auto_mode="${3:-}"
-    NAMES=(); DESCS=(); PREFIXES=(); ASSETS=(); CUR_VERS=(); LATEST_VERS=()
+    NAMES=(); DESCS=(); PREFIXES=(); ASSETS=(); BINARIES=(); CUR_VERS=(); LATEST_VERS=()
     RELEASES_JSON="$rel_json"
 
     [ -z "$reg_json" ] && {
@@ -368,7 +447,7 @@ load_catalog_from_data() {
 
     local entries
     entries=$(parse_registry "$reg_json")
-    while IFS='|' read -r name desc tag_prefix asset_name; do
+    while IFS='|' read -r name desc tag_prefix asset_name binary_pattern; do
         [ -z "$name" ] && continue
         local cur_ver release_info latest_ver
         cur_ver=$(get_installed_version "$name")
@@ -380,11 +459,12 @@ load_catalog_from_data() {
         DESCS+=("$desc")
         PREFIXES+=("$tag_prefix")
         ASSETS+=("$asset_name")
+        BINARIES+=("$binary_pattern")
         CUR_VERS+=("$cur_ver")
         LATEST_VERS+=("$latest_ver")
 
         if [ "$auto_mode" = "auto" ] && [ "$AUTO_UPDATE" = "true" ] && [ -n "$cur_ver" ] && [ -n "$latest_ver" ] && [ "$cur_ver" != "$latest_ver" ]; then
-            install_or_update_script "$name" "$tag_prefix" "$asset_name" "$RELEASES_JSON" && CUR_VERS[-1]="$latest_ver"
+            install_or_update_script "$name" "$tag_prefix" "$asset_name" "$RELEASES_JSON" "$binary_pattern" && CUR_VERS[-1]="$latest_ver"
         fi
     done <<< "$entries"
     rebuild_filtered
@@ -958,7 +1038,7 @@ while true; do
             if [ "$f_count" -gt 0 ]; then
                 idx="${FILTERED_IDX[$SELECTED]}"
                 if run_with_spinner "Downloading ${NAMES[$idx]}..." \
-                    install_or_update_script "${NAMES[$idx]}" "${PREFIXES[$idx]}" "${ASSETS[$idx]}" "$RELEASES_JSON"; then
+                    install_or_update_script "${NAMES[$idx]}" "${PREFIXES[$idx]}" "${ASSETS[$idx]}" "$RELEASES_JSON" "${BINARIES[$idx]}"; then
                     CUR_VERS[$idx]=$(get_installed_version "${NAMES[$idx]}")
                     STATUS_MSG="${C_OK}✓ Installed ${C_WHITE}${NAMES[$idx]}${C_OK} v${CUR_VERS[$idx]}!${RESET}"
                 else
@@ -970,7 +1050,7 @@ while true; do
             if [ "$f_count" -gt 0 ]; then
                 idx="${FILTERED_IDX[$SELECTED]}"
                 if [ -n "${CUR_VERS[$idx]}" ]; then
-                    rm -f "$STORE_DIR/${NAMES[$idx]}"
+                    remove_script_files "${NAMES[$idx]}" "${BINARIES[$idx]}"
                     remove_installed_version "${NAMES[$idx]}"
                     CUR_VERS[$idx]=""
                     rebuild_filtered
@@ -985,7 +1065,7 @@ while true; do
             for ((i = 0; i < ${#NAMES[@]}; i++)); do
                 if [ -n "${CUR_VERS[$i]}" ] && [ -n "${LATEST_VERS[$i]}" ] && [ "${CUR_VERS[$i]}" != "${LATEST_VERS[$i]}" ]; then
                     if run_with_spinner "Updating ${NAMES[$i]}..." \
-                        install_or_update_script "${NAMES[$i]}" "${PREFIXES[$i]}" "${ASSETS[$i]}" "$RELEASES_JSON"; then
+                        install_or_update_script "${NAMES[$i]}" "${PREFIXES[$i]}" "${ASSETS[$i]}" "$RELEASES_JSON" "${BINARIES[$i]}"; then
                         CUR_VERS[$i]="${LATEST_VERS[$i]}"
                         updated=$((updated + 1))
                     fi

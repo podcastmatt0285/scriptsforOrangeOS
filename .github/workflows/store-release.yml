@@ -72,17 +72,68 @@ jobs:
           if not re.fullmatch(r"[A-Za-z0-9._-]+", asset_name) or not os.path.isfile(asset_name):
               sys.exit(f"Asset file {asset_name!r} not found in repository root")
 
+          # Scripts that ship a compiled program name one asset per machine
+          # type, e.g. "ssh-vault-{machine}", built from "<name>-go/".
+          binary_asset = entry.get("binary_asset", "")
+          if binary_asset:
+              if binary_asset.count("{machine}") != 1 or not re.fullmatch(r"[A-Za-z0-9._-]+", binary_asset.replace("{machine}", "x")):
+                  sys.exit(f"Invalid binary_asset {binary_asset!r}")
+              if not os.path.isfile(os.path.join(f"{entry['name']}-go", "go.mod")):
+                  sys.exit(f"{entry['name']}-go/go.mod not found for binary_asset")
+
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
               out.write(f"tag_name={tag_name}\n")
               out.write(f"asset_path={asset_name}\n")
               out.write(f"script_name={entry['name']}\n")
               out.write(f"version={version}\n")
+              out.write(f"binary_asset={binary_asset}\n")
           PY
+
+      - name: Set up Go
+        if: steps.resolve.outputs.binary_asset != ''
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: ${{ steps.resolve.outputs.script_name }}-go/go.mod
+
+      - name: Build one program per machine type
+        id: build
+        env:
+          NAME: ${{ steps.resolve.outputs.script_name }}
+          VERSION: ${{ steps.resolve.outputs.version }}
+          ASSET: ${{ steps.resolve.outputs.asset_path }}
+          BINARY: ${{ steps.resolve.outputs.binary_asset }}
+        run: |
+          set -euo pipefail
+          files="$ASSET"
+          if [ -n "$BINARY" ]; then
+            cd "$NAME-go"
+            # The release tag must match the version the program reports.
+            got=$(MANAGE_SCRIPTS_ACTIVE=1 go run ./cmd/$NAME --version | awk '{print $2}')
+            if [ "$got" != "v$VERSION" ]; then
+              echo "The program says $got but the tag is v$VERSION; update core.Version first." >&2
+              exit 1
+            fi
+            go vet ./...
+            go test ./...
+            mkdir -p "$GITHUB_WORKSPACE/dist"
+            for target in linux/amd64 linux/arm64 android/arm64; do
+              machine="${target%/*}-${target#*/}"
+              out="$GITHUB_WORKSPACE/dist/${BINARY//\{machine\}/$machine}"
+              CGO_ENABLED=0 GOOS="${target%/*}" GOARCH="${target#*/}" \
+                go build -trimpath -ldflags "-s -w" -o "$out" ./cmd/$NAME
+              files="$files"$'\n'"$out"
+            done
+          fi
+          {
+            echo "files<<EOF_FILES"
+            echo "$files"
+            echo "EOF_FILES"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Upload script to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.resolve.outputs.tag_name }}
           name: ${{ steps.resolve.outputs.script_name }} v${{ steps.resolve.outputs.version }}
-          files: ${{ steps.resolve.outputs.asset_path }}
+          files: ${{ steps.build.outputs.files }}
           generate_release_notes: true
