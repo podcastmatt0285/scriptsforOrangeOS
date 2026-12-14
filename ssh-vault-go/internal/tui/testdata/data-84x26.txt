@@ -1,0 +1,26 @@
+╭─ ◈ DATA TRANSFER & POSTGRES HOSTING DESK ───────────────────────────────────────╮
+│  Host: Disconnected               │ Postgres: UNCONFIGURED │ Alerts: 0           │
+│  Encryption: Triple-Layer 512 (Epoch #3) │ DB: postgres/orangevault              │
+╰──────────────────────────────────────────────────────────────────────────────────╯
+╭─ TRANSFER & PAIRING OPERATIONS ───────────────╮  ╭─ LIVE CONNECTION WATCH ──────╮
+│  ▸ Connect / Switch Host Profile (Encrypted... │ │                               │
+│                                                │ │ ControlMaster Socket:         │
+│  ◈ Push Client SSH Public Key to Host (Firs... │ │ Standby (Not connected)       │
+│                                                │ │                               │
+│  ◈ Pair Vault 512 Key Bundle (Host <-> Clie... │ │ Port & Intruder Guard:        │
+│                                                │ │ DB Bind: SAFE (Loopback)      │
+│  ◈ Host & Publish File / Folder / Media (wi... │ │                               │
+│                                                │ │ Recent Security Events:       │
+│  ◈ Browse Hosted Catalog, Download & Auto-D... │ │                               │
+│                                                │ │                               │
+│  ◈ Stream Hosted Media Directly Over SSH Pipe  │ │                               │
+│                                                │ │                               │
+│  ◈ Close Active SSH Data Tunnel                │ │                               │
+│                                                │ │                               │
+│                                                │ │                               │
+│                                                │ │                               │
+│                                                │ │                               │
+╰────────────────────────────────────────────────╯ ╰───────────────────────────────╯
+ Tip: Link to the host. First time? Do Push Key first.
+  ↑/↓  Select   Enter  Execute   b  Back   ?  Help
+ ✦ Unlocked. New? Press p, then c. ? = help.
