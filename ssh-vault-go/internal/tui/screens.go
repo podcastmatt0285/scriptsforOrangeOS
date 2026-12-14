@@ -98,6 +98,7 @@ var settingsDesk = desk{
 		"Configure Tunnel Postgres Role, Database & Password",
 		"Configure Default Local Postgres URI",
 		"Idle Lock Timer (Minutes or Never)",
+		"Door Sessions (Gate Port, Code Time, Key Changes, sshd Port)",
 	},
 	hints: []string{
 		"Each Enter switches to the next color scheme.",
@@ -109,6 +110,7 @@ var settingsDesk = desk{
 		"Database login that c uses on the host.",
 		"Database used when no host is connected.",
 		"Locks the app after this long with no key press.",
+		"How hosting a door session works on this device.",
 	},
 }
 
@@ -267,13 +269,19 @@ func (m *Model) renderMain(c *canvas.Canvas) {
 			{Style: theme.Muted, Text: "• Lock: " + idleText(e.S.IdleLockMinutes) + " | Gate: " + onOff(e.S.RequireApproval) + " | v" + core.Version}})
 
 	if sysTop+sysH <= lines-3 {
-		if e.Tunnel.Target != "" {
+		if e.Door.Active() {
+			drawHintLine(c, lines-3, "A door session is open. Press d to see it.")
+		} else if e.Tunnel.Target != "" {
 			drawHintLine(c, lines-3, "Connected. Open box 1 for files or 2 for a command line.")
 		} else {
 			drawHintLine(c, lines-3, "First time: press p, then c. Press ? to learn more.")
 		}
 	}
-	drawKeyBar(c, lines-2, "c", "Connect", "p", "Push Key", "k", ".v512", "1-4", "Desk", "q", "Lock")
+	if cols >= 72 {
+		drawKeyBar(c, lines-2, "c", "Connect", "p", "Push Key", "k", ".v512", "d", "Doors", "1-4", "Desk", "q", "Lock")
+	} else {
+		drawKeyBar(c, lines-2, "c", "Connect", "p", "Push Key", "k", ".v512", "d", "Doors", "q", "Lock")
+	}
 	drawStatus(c, m.status)
 }
 

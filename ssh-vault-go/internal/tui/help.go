@@ -32,6 +32,8 @@ func showHelp(c *Console, topic, downloads string) {
 			"  2 Remote Control  use the host's command line from here",
 			"  3 Security Desk   ports, logs, new keys, block an IP",
 			"  4 Settings        colors, names, passphrase, idle lock",
+			"  d Doors           send files to a device on this network",
+			"                    through the three-hole door",
 			"  q locks ssh-vault and quits. It also locks by itself after",
 			"  15 idle minutes (change that in Settings). Press ? on any",
 			"  desk for help.")
@@ -96,6 +98,34 @@ func showHelp(c *Console, topic, downloads string) {
 			"  Tunnel Postgres  database user, name and password that c",
 			"                   uses on the host",
 			"  Default URI      database used when no host is connected",
-			"  Idle Lock        minutes before ssh-vault locks itself")
+			"  Idle Lock        minutes before ssh-vault locks itself",
+			"  Door Sessions    gate port, how long codes work, how",
+			"                   often keys change, this device's sshd")
+	case "session":
+		head("◈ HELP: DOORS (SESSIONS ON THIS NETWORK)")
+		c.Hint("A session links two devices on the same network through",
+			"the three-hole door. It ends when it is closed, and its keys",
+			"are wiped. Nothing about it is kept.")
+		p("")
+		acc("On the host (the device with the files and Postgres):")
+		p("  o  open a file transfer session. The screen shows the",
+			"     address and gate port others need.",
+			"  a  make a one-time code for one client. Send the code",
+			"     another way, for example in a message.",
+			"     When the client pairs, you see three check words.",
+			"     Press y only if the client's screen shows the same.",
+			"  s  send a file or folder to a client",
+			"  d  drop a client, x close the session for everyone")
+		acc("On a client:")
+		p("  j  join: type the host's address:port and paste the code",
+			"  s  send a file or folder to the host",
+			"  h  the host's command line, g its Postgres, p push your",
+			"     key. These use OpenSSH, inside the door.",
+			"  x  leave the session")
+		acc("Every transfer is asked about on both devices:")
+		p("  y allows it, n refuses. No answer counts as no.",
+			"  Received files land in: "+downloads,
+			"  Nobody can control a host. Remote control of a client",
+			"  that agrees comes with Door 3 later.")
 	}
 }

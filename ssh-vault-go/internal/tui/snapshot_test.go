@@ -79,6 +79,8 @@ func TestScreens(t *testing.T) {
 		{"remote", func(m *Model) { m.scr = scrRemote; m.remoteSel = 2 }},
 		{"security", func(m *Model) { m.scr = scrSecurity; m.secSel = 6 }},
 		{"settings", func(m *Model) { m.scr = scrSettings; m.setSel = 1 }},
+		{"session", func(m *Model) { m.scr = scrSession }},
+		{"settings-doors", func(m *Model) { m.scr = scrSettings; m.setSel = 9 }},
 		{"traffic", func(m *Model) {
 			m.scr = scrTraffic
 			m.traffic.rows = []trafficRow{{name: "wlan0", rxKB: 12, txKB: 3, totalMB: 841}, {name: "lo", totalMB: 2}}
@@ -114,7 +116,7 @@ func TestScreens(t *testing.T) {
 // may be wider than the terminal.
 func TestFrameFitsTerminal(t *testing.T) {
 	m := fixedModel(t)
-	for _, scr := range []screen{scrAuth, scrMain, scrData, scrRemote, scrSecurity, scrSettings, scrTraffic} {
+	for _, scr := range []screen{scrAuth, scrMain, scrData, scrRemote, scrSecurity, scrSettings, scrTraffic, scrSession} {
 		m.scr = scr
 		for _, size := range [][2]int{{64, 22}, {84, 26}, {120, 40}, {40, 12}} {
 			out := m.Frame(size[0], size[1]).RenderCrop(size[1], size[0])

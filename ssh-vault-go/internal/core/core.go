@@ -12,10 +12,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/podcastmatt0285/scriptsforOrangeOS/ssh-vault-go/internal/door"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/podcastmatt0285/scriptsforOrangeOS/ssh-vault-go/internal/catalog"
@@ -30,7 +32,7 @@ import (
 )
 
 // Version is the app version shown on screen and by --version.
-const Version = "0.4.0"
+const Version = "0.5.0"
 
 // ErrLocked is returned by actions that need the vault open.
 var ErrLocked = errors.New("the vault is locked")
@@ -47,7 +49,34 @@ type Env struct {
 	Log     *seclog.Log  // nil while locked (every method is nil-safe)
 	Reports *seclog.Log
 	Tunnel  sshx.Tunnel
-	DryRun  bool
+	// Door is the open three-hole session, if any.
+	Door *Door
+	// DoorStore keeps a host's hole 2. Nil means Postgres at S.PGURL, the
+	// only store the app uses; tests put one in memory here.
+	DoorStore door.Hole2Store
+	DryRun    bool
+
+	// meta is the name and database the logs stamp on each line. The
+	// logs are written from session goroutines too, so they read this
+	// copy, kept under its own lock, and never e.S.
+	meta logMeta
+}
+
+type logMeta struct {
+	mu          sync.Mutex
+	user, pgURL string
+}
+
+func (m *logMeta) set(user, pgURL string) {
+	m.mu.Lock()
+	m.user, m.pgURL = user, pgURL
+	m.mu.Unlock()
+}
+
+func (m *logMeta) get() (string, string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.user, m.pgURL
 }
 
 // New prepares the folders and reads the public profile. Nothing secret is
@@ -150,10 +179,12 @@ func (e *Env) open(v *vault.Vault) error {
 	e.S.Normalize()
 	e.Log = seclog.Open(e.P.SecurityLog, v.SubKey("security-log"))
 	e.Log.DryRun = e.DryRun
-	e.Log.Actor = func() string { return e.S.Username }
+	e.meta.set(e.S.Username, e.S.PGURL)
+	meta := &e.meta
+	e.Log.Actor = func() string { u, _ := meta.get(); return u }
 	e.Log.Audit = func(actor, ev, detail string) {
-		if e.S.PGURL != "" {
-			catalog.DB{URI: e.S.PGURL}.Audit(context.Background(), actor, ev, detail)
+		if _, uri := meta.get(); uri != "" {
+			catalog.DB{URI: uri}.Audit(context.Background(), actor, ev, detail)
 		}
 	}
 	e.Reports = seclog.Open(e.P.ReportLog, v.SubKey("incident-log"))
@@ -186,6 +217,7 @@ func (e *Env) Create(pass []byte) error {
 // Lock closes Door 1: ends the tunnel, wipes the short-lived files and the
 // keys in memory, and goes back to the public profile.
 func (e *Env) Lock() {
+	e.CloseSession("Door 1 locked on " + e.S.Device)
 	e.CloseTunnel()
 	e.P.WipeRunDir()
 	e.Log.Close()
@@ -205,6 +237,7 @@ func (e *Env) SaveSettings() error {
 		return ErrLocked
 	}
 	e.S.Normalize()
+	e.meta.set(e.S.Username, e.S.PGURL)
 	e.V.Data.Settings = e.S
 	e.Profile.Username = e.S.Username
 	e.Profile.Device = e.S.Device
@@ -238,6 +271,9 @@ func (e *Env) SaveLook() error {
 func (e *Env) ChangePassphrase(oldPass, newPass []byte) error {
 	if e.V == nil {
 		return ErrLocked
+	}
+	if e.Door.Active() {
+		return errors.New("close the open session first; its seeds are sealed under the current passphrase")
 	}
 	if e.DryRun {
 		return nil
@@ -490,6 +526,8 @@ func (e *Env) SSHOptions(scp bool) []string {
 		ControlPath: e.Tunnel.Sock,
 		Port:        e.Tunnel.SSHPort,
 		SCP:         scp,
+
+		HostKeyAlias: e.Tunnel.Alias,
 	})
 }
 

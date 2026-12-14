@@ -31,6 +31,7 @@ const (
 	scrSecurity
 	scrSettings
 	scrTraffic
+	scrSession
 )
 
 type authMode int
@@ -117,6 +118,7 @@ type Model struct {
 
 	auth    authState
 	traffic trafficState
+	sess    sessState
 
 	// consoleQueued is set when a key hands the terminal to a wizard.
 	consoleQueued bool
@@ -165,6 +167,7 @@ func (m *Model) lock(why string) {
 	m.status = statusLine{}
 	m.stKnown = false
 	m.gen++ // drop any status check still running
+	m.sess = sessState{ticking: m.sess.ticking}
 	m.resetAuth("")
 }
 
@@ -297,14 +300,23 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.lock(fmt.Sprintf("Locked after %d idle minutes", m.env.S.IdleLockMinutes))
 			return m, tick()
 		}
-		return m, tea.Batch(m.gather(), tick())
+		cmds := []tea.Cmd{m.gather(), tick()}
+		if m.env.Door != nil {
+			cmds = append(cmds, m.startDoorTick())
+		}
+		return m, tea.Batch(cmds...)
 	case consoleDoneMsg:
 		m.inConsole = false
 		m.lastKey = time.Now()
 		if m.scr == scrAuth {
 			return m, nil
 		}
+		if m.env.Door != nil || m.scr == scrSession {
+			return m, tea.Batch(m.gather(), m.startDoorTick())
+		}
 		return m, m.gather()
+	case doorTickMsg:
+		return m.doorTicked()
 	case waitTickMsg:
 		if m.scr == scrAuth && m.auth.waiting() {
 			return m, waitTick()
@@ -376,6 +388,11 @@ func (m *Model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if m.scr == scrAuth {
 		return m.authKey(name, k)
 	}
+	// A question from the door (let X in, allow this upload) takes y or n
+	// first, whatever screen is up.
+	if m.questionKey(name) {
+		return m, nil
+	}
 	// The bash STATUS_MSG was shown once and then cleared.
 	m.status = statusLine{}
 	switch m.scr {
@@ -392,6 +409,8 @@ func (m *Model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			_ = m.env.SaveSettings()
 		}
 		return m.deskKey(name, &m.setSel, len(settingsDesk.items), "settings", m.settingsAction)
+	case scrSession:
+		return m.sessionKey(name)
 	case scrTraffic:
 		if name == "q" || name == "Q" || name == "QUIT" {
 			m.scr = scrSecurity
@@ -627,6 +646,8 @@ func (m *Model) mainKey(name string) (tea.Model, tea.Cmd) {
 		return m, m.wizard(m.pushKey)
 	case "k", "K":
 		return m, m.wizard(m.v512Files)
+	case "d", "D":
+		return m.openSession()
 	case "1", "2", "3", "4":
 		m.mainSel = int(name[0] - '1')
 		return m.openDesk(m.mainSel)
@@ -729,6 +750,11 @@ func (m *Model) Frame(cols, lines int) *canvas.Canvas {
 		m.renderSettings(c)
 	case scrTraffic:
 		m.renderTraffic(c)
+	case scrSession:
+		m.renderSession(c)
+	}
+	if m.scr != scrAuth {
+		m.drawQuestion(c)
 	}
 	return c
 }

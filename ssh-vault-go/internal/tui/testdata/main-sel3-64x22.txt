@@ -18,4 +18,4 @@
 │                             │  │                             │
 │ • Traffic, Ports, Postgr... │  │ • Theme: orangeos | Glyp... │
 │ • Re-seal .v512 / New Ed... │  │ • User: matt | DB: postgres │
-╰ c  Connect   p  Push Key   k  .v512   1-4  Desk   q  Lock...─╯
+╰ c  Connect   p  Push Key   k  .v512   d  Doors   q  LockO...─╯

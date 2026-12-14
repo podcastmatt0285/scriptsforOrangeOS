@@ -29,6 +29,9 @@ type Options struct {
 	ControlPath string // ControlMaster socket, if a tunnel is open
 	Port        string // SSH port (omitted when 22)
 	SCP         bool   // scp uses -P for the port
+	// HostKeyAlias names the host in known_hosts. Through the door every
+	// host is 127.0.0.1, so each gets its own alias instead.
+	HostKeyAlias string
 }
 
 // Hardened returns the ssh option list used for every classic connection.
@@ -50,6 +53,9 @@ func Hardened(o Options) []string {
 		"-o", "ConnectTimeout=10",
 		// New in the Go version: SSH's own keys change every 256 MiB or hour.
 		"-o", "RekeyLimit=256M 1h",
+	}
+	if o.HostKeyAlias != "" {
+		args = append(args, "-o", "HostKeyAlias="+o.HostKeyAlias)
 	}
 	if o.KeyPath != "" {
 		if _, err := os.Stat(o.KeyPath); err == nil {
@@ -205,6 +211,8 @@ type Tunnel struct {
 	SSHPort   string
 	LocalPort string
 	Label     string
+	// Alias is the known_hosts name when the tunnel runs through the door.
+	Alias string
 }
 
 // Active reports whether the tunnel is set.
@@ -288,4 +296,37 @@ func PushKeyCommand(knownHosts, pubPath, pubLine, port, target string) *exec.Cmd
 	q := ShellQuote(pubLine)
 	remote := "mkdir -p ~/.ssh && chmod 700 ~/.ssh && { grep -qxF " + q + " ~/.ssh/authorized_keys 2>/dev/null || echo " + q + " >> ~/.ssh/authorized_keys; } && chmod 600 ~/.ssh/authorized_keys"
 	return exec.Command("ssh", "-o", "UserKnownHostsFile="+knownHosts, "-p", port, "--", target, remote)
+}
+
+// DoorAlias is the known_hosts name of a host reached through the door.
+// Only letters, digits, dot, dash and underscore are kept.
+func DoorAlias(host string) string {
+	b := []byte("ssh-vault-door-")
+	for _, r := range host {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '.', r == '-', r == '_':
+			b = append(b, byte(r))
+		}
+	}
+	return string(b)
+}
+
+// PushKeyDoorCommand is PushKeyCommand for a host reached through the
+// door: user@127.0.0.1 on the door's local port, known as alias.
+func PushKeyDoorCommand(knownHosts, pubPath, pubLine, port, user, alias string) *exec.Cmd {
+	target := user + "@127.0.0.1"
+	o := []string{"-o", "UserKnownHostsFile=" + knownHosts, "-o", "HostKeyAlias=" + alias}
+	if Have("ssh-copy-id") {
+		args := append([]string{"-i", pubPath}, o...)
+		return exec.Command("ssh-copy-id", append(args, "-p", port, "--", target)...)
+	}
+	q := ShellQuote(pubLine)
+	remote := "mkdir -p ~/.ssh && chmod 700 ~/.ssh && { grep -qxF " + q + " ~/.ssh/authorized_keys 2>/dev/null || echo " + q + " >> ~/.ssh/authorized_keys; } && chmod 600 ~/.ssh/authorized_keys"
+	return exec.Command("ssh", append(o, "-p", port, "--", target, remote)...)
+}
+
+// ShellCommand is an interactive hardened ssh login.
+func ShellCommand(o Options, target string) *exec.Cmd {
+	args := append(Hardened(o), "-t", "--", target)
+	return exec.Command("ssh", args...)
 }

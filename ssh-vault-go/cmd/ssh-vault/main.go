@@ -1,8 +1,9 @@
 // Command ssh-vault is the Go version of the OrangeOS ssh-vault dashboard.
 //
-// Phase 2 keeps the bash version's look and desks and adds Door 1: one
-// passphrase-locked vault for everything private, the new passphrase-sealed
-// .v512 files, and Migrate my vault for the bash version's files. It is
+// It keeps the bash version's look and desks, with Door 1 (one
+// passphrase-locked vault for everything private, passphrase-sealed .v512
+// files, Migrate my vault) and, from phase 3, Doors: file transfer sessions
+// between devices on one network through the three-hole door. It is
 // launched from manage-scripts; "ssh-vault v512 seal|open <file>" also
 // works on its own.
 package main
@@ -74,6 +75,7 @@ func run(args []string) int {
 		fmt.Printf("Crypto:     %s\n", core.CryptoEngine)
 		fmt.Printf("Postgres:   (settings are inside the vault; open the app to check)\n")
 		fmt.Printf("Alerts:     %d\n", telemetry.IntrusionSignals())
+		fmt.Printf("Doors:      only inside a running app (press d there)\n")
 		return 0
 	}
 

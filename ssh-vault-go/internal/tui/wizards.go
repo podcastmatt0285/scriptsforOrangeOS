@@ -1125,8 +1125,39 @@ func (m *Model) settingsAction(i int) tea.Cmd {
 			_ = e.SaveSettings()
 			m.setStatus("✓ Idle lock set to " + idleText(s.IdleLockMinutes) + ".")
 		})
+	case 9:
+		if e.Door.Active() {
+			m.status = statusLine{style: theme.Warn, text: "Close the open door session first."}
+			return nil
+		}
+		return m.run(false, func(c *Console) { m.doorSettings(c) })
 	}
 	return nil
+}
+
+// doorSettings asks for the door session numbers. Each one keeps its value
+// when the answer is blank or out of range.
+func (m *Model) doorSettings(c *Console) {
+	e := m.env
+	s := &e.S
+	c.Hint("", "Enter keeps each value. These apply to the next session.")
+	num := func(label string, cur, lo, hi int) int {
+		v := strings.TrimSpace(c.Prompt(fmt.Sprintf("%s (%d-%d)", label, lo, hi), strconv.Itoa(cur)))
+		if n, err := strconv.Atoi(v); err == nil && n >= lo && n <= hi {
+			return n
+		}
+		if v != strconv.Itoa(cur) {
+			c.Warn("! Kept %d: use a number from %d to %d.", cur, lo, hi)
+		}
+		return cur
+	}
+	s.GatePort = num("Gate UDP port when hosting", e.GatePort(), 1024, 65535)
+	s.CodeMinutes = num("Minutes a one-time code works", s.CodeMinutes, 1, 15)
+	s.RekeyMinMiB = num("New keys after at least this many MiB", s.RekeyMinMiB, 1, 1024)
+	s.RekeyMaxMiB = num("and at most this many MiB", s.RekeyMaxMiB, s.RekeyMinMiB, 1024)
+	s.SSHDPort = num("This device's own sshd port", s.SSHDPort, 1, 65535)
+	_ = e.SaveSettings()
+	m.setStatus(fmt.Sprintf("✓ Door: UDP %d, codes %d min, new keys every %d-%d MiB.", s.GatePort, s.CodeMinutes, s.RekeyMinMiB, s.RekeyMaxMiB))
 }
 
 func idleText(n int) string {

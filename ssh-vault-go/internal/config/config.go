@@ -28,9 +28,18 @@ type Settings struct {
 	// IdleLockMinutes locks Door 1 after this long without a key press;
 	// -1 means never. Range 1 to 1440.
 	IdleLockMinutes int
-	PGUser          string
-	PGName          string
-	PGURL           string // from host.conf
+	// The three-hole door. GatePort is the host's UDP port (picked at
+	// random on first use); CodeMinutes is how long a session code works
+	// (1 to 15); RekeyMinMiB and RekeyMaxMiB bound Door 2's random rotation
+	// amount (1 MiB to 1 GiB); SSHDPort is the host's own sshd on 127.0.0.1.
+	GatePort    int
+	CodeMinutes int
+	RekeyMinMiB int
+	RekeyMaxMiB int
+	SSHDPort    int
+	PGUser      string
+	PGName      string
+	PGURL       string // from host.conf
 }
 
 // Defaults returns the bash version's defaults.
@@ -57,7 +66,20 @@ func Defaults() Settings {
 		PGUser:          "postgres",
 		PGName:          "orangevault",
 		IdleLockMinutes: 15,
+		CodeMinutes:     5,
+		RekeyMinMiB:     8,
+		RekeyMaxMiB:     32,
+		SSHDPort:        defaultSSHDPort(),
 	}
+}
+
+// defaultSSHDPort is 8022 in Termux, where sshd can't use 22 without root,
+// and 22 elsewhere.
+func defaultSSHDPort() int {
+	if os.Getenv("TERMUX_VERSION") != "" || strings.Contains(os.Getenv("PREFIX"), "com.termux") {
+		return 8022
+	}
+	return 22
 }
 
 // ParseAssignments reads KEY=value lines as plain data. Quotes around the
@@ -171,6 +193,30 @@ func (s *Settings) Normalize() {
 	case s.IdleLockMinutes > 1440:
 		s.IdleLockMinutes = 1440
 	}
+	s.CodeMinutes = clampDefault(s.CodeMinutes, 1, 15, d.CodeMinutes)
+	s.RekeyMinMiB = clampDefault(s.RekeyMinMiB, 1, 1024, d.RekeyMinMiB)
+	s.RekeyMaxMiB = clampDefault(s.RekeyMaxMiB, 1, 1024, d.RekeyMaxMiB)
+	if s.RekeyMaxMiB < s.RekeyMinMiB {
+		s.RekeyMaxMiB = s.RekeyMinMiB
+	}
+	s.SSHDPort = clampDefault(s.SSHDPort, 1, 65535, d.SSHDPort)
+	if s.GatePort != 0 && (s.GatePort < 1024 || s.GatePort > 65535) {
+		s.GatePort = 0
+	}
+}
+
+// clampDefault gives def for an unset (zero) value and keeps the rest in
+// range.
+func clampDefault(v, lo, hi, def int) int {
+	switch {
+	case v == 0:
+		return def
+	case v < lo:
+		return lo
+	case v > hi:
+		return hi
+	}
+	return v
 }
 
 // WriteFile600 replaces a file atomically with mode 600.

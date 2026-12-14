@@ -13,7 +13,7 @@
 │   ◈ Configure Tunnel Postgres Role, Database & Password      │
 │   ◈ Configure Default Local Postgres URI                     │
 │   ◈ Idle Lock Timer (Minutes or Never)                       │
-│                                                              │
+│   ◈ Door Sessions (Gate Port, Code Time, Key Changes, ss...  │
 │                                                              │
 │                                                              │
 ╰──────────────────────────────────────────────────────────────╯

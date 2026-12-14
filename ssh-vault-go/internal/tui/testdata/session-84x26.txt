@@ -1,0 +1,25 @@
+╭─ ⇄ DOORS: SESSIONS ON THIS NETWORK ─────────────────────────────────────────────╮
+│  Role: NONE     │ Mode: —              │ Device: pixel                           │
+│  Keys: 3 holes, new keys per packet │ Inside: OpenSSH                            │
+╰──────────────────────────────────────────────────────────────────────────────────╯
+╭─ SESSION ───────────────────────────────────╮  ╭─ TRANSFERS & EVENTS ───────────╮
+│                                              │ │                                 │
+│ o  Host a file transfer session here         │ │ Nothing yet.                    │
+│    Others join with a code you make for e... │ │                                 │
+│                                              │ │                                 │
+│ j  Join a host with its one-time code        │ │                                 │
+│    Same network only, for now.               │ │                                 │
+│                                              │ │                                 │
+│ r  Remote control (Door 3) comes later       │ │                                 │
+│                                              │ │                                 │
+│                                              │ │                                 │
+│                                              │ │                                 │
+│                                              │ │                                 │
+│                                              │ │                                 │
+│                                              │ │                                 │
+│                                              │ │                                 │
+│                                              │ │                                 │
+│                                              │ │                                 │
+╰──────────────────────────────────────────────╯ ╰─────────────────────────────────╯
+ Tip: A session lasts until it is closed. Keys never outlive it.
+  o  Host   j  Join   b  Back   ?  Help
