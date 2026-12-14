@@ -1,0 +1,22 @@
+╭─ ◈ REMOTE TERMINAL CONTROL DESK ────────────────────────────╮
+│  Target Node: Prompt on Launch       │ Approval Gate: DIRECT
+│  Agent Lock: ForwardAgent=no │ Socket: Direct │ Alerts: 0    │
+╰──────────────────────────────────────────────────────────────╯
+╭─ REMOTE CONTROL OPERATIONS ─────────────────────────────────╮
+│                                                              │
+│   ◈ Launch Encrypted Interactive Remote Shell (Hardened ...  │
+│                                                              │
+│   ◈ Attach / Create Persistent Remote tmux Session           │
+│                                                              │
+│   ▸ Request Remote Control Authorization (via Postgres Q...  │
+│                                                              │
+│   ◈ Host Approval Gate (Approve / Deny Incoming Control ...  │
+│                                                              │
+│   ◈ Dispatch Single Audited Remote Command                   │
+│                                                              │
+│   ◈ Emergency Revoke & Terminate Remote Sessions             │
+│                                                              │
+╰──────────────────────────────────────────────────────────────╯
+ Tip: Ask the host for permission. Only if its gate is ENFOR...
+  ↑/↓  Select   Enter  Launch   b  Back   ?  Help
+ ✦ Unlocked. New? Press p, then c. ? = help.

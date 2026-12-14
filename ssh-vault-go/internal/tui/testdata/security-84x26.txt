@@ -1,0 +1,26 @@
+╭─ ⛨ SECURITY COMMAND DESK (SOC / NOC) ───────────────────────────────────────────╮
+│  Master 512 FP: 05b62c184e552c21   │ SSH FP: no-ed25519-key                      │
+│  Postgres: UNCONFIGURED │ Intrusion Alerts: 0 │ Epoch: #3                        │
+╰──────────────────────────────────────────────────────────────────────────────────╯
+╭─ SECURITY & CRYPTO CONTROLS ────────────────────────────────────────────────────╮
+│   ◈ Live Connection & Port Inspector (Open / Close Ports & Tunnels)              │
+│                                                                                  │
+│   ◈ Saved Host Profiles, SSH Public Key Push & Known Hosts                       │
+│                                                                                  │
+│   ◈ Live Network Traffic & Socket Bandwidth Gauge (RX / TX)                      │
+│                                                                                  │
+│   ◈ Postgres Database Health, Interface Bind & Session Monitor                   │
+│                                                                                  │
+│   ◈ Remote Device Telemetry (CPU, RAM, Load & Uptime via SSH)                    │
+│                                                                                  │
+│   ◈ Pair Vault 512 Key Bundle (Export Host / Import Client)                      │
+│                                                                                  │
+│   ▸ Scramble Keys (Triple-Layer 512 Epoch Rotation)                              │
+│                                                                                  │
+│   ◈ Force New Key Signing & Ban / Block / Report Malicious IP                    │
+│                                                                                  │
+│                                                                                  │
+╰──────────────────────────────────────────────────────────────────────────────────╯
+ Tip: New keys now. Afterwards press p per host and re-pair.
+  ↑/↓  Select   Enter  Inspect/Execute   b  Back   ?  Help
+ ✦ Unlocked. New? Press p, then c. ? = help.
