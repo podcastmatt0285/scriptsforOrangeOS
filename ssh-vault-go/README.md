@@ -3,23 +3,32 @@
 The Go rewrite of `ssh-vault`, built in phases from the design doc. From
 1.0.0 the store ships this version in place of the old bash script.
 
-## How it ships (1.0.0)
+## How it ships (1.0.1)
 
-- `ssh-vault` in the repository root is now a small bash launcher. It keeps
-  the `CUSTOM_SCRIPT`, `# DESC:` and `# ARGS:` lines manage-scripts looks
-  for, works out the machine type, and runs the matching program.
-- There are three programs: `ssh-vault-linux-amd64`, `ssh-vault-linux-arm64`
-  and `ssh-vault-android-arm64` (Termux on a phone). Other machines get a
-  plain message saying there is no build for them.
-- `store.json` has `"binary_asset": "ssh-vault-{machine}"`. The store
-  downloads the launcher and this machine's program from the same release,
-  puts the program in `.bin/` in its folder, and removes both on uninstall.
-- Pushing the tag `ssh-vault-v1.0.0` runs the store release workflow. It
-  checks that the program reports the same version as the tag, runs
-  `go vet` and the tests, builds the three programs and uploads them with
-  the launcher.
-- A store from before this change installs only the launcher, which then
-  says to update the store and install ssh-vault again.
+- Each release holds three programs and nothing else:
+  `ssh-vault-termux-arm64` (Termux on a phone), `ssh-vault-linux-x86_64`
+  (Intel and AMD PCs) and `ssh-vault-linux-arm64` (ARM Linux, such as an
+  ARM Chromebook).
+- `store.json` has `"binary_asset": "ssh-vault-{machine}"` and no
+  `asset_name`. The store works out the machine type, downloads only the
+  matching program and installs it as `ssh-vault`. Other machines get a
+  plain message saying there is no build for them, and the catalog shows
+  ssh-vault as unreleased there.
+- The program carries the `CUSTOM_SCRIPT`, `# DESC:` and `# ARGS:` lines
+  manage-scripts looks for (`ssh-vault --manifest` prints them), and
+  manage-scripts reads them from compiled programs too. Its edit option
+  says there is no script to edit instead of opening nano on the program.
+- manage-scripts' own update check downloads the same matching program.
+- 1.0.0 shipped a small bash launcher and kept its program in the store's
+  `.bin/` folder under `linux-amd64` or `android-arm64` names. Installing,
+  updating or removing ssh-vault now clears that folder.
+- Pushing a tag such as `ssh-vault-v1.0.1` runs the store release workflow.
+  It checks that the program reports the same version as the tag, runs
+  `go vet` and the tests, builds the three programs, checks each carries
+  the manage-scripts lines and uploads them.
+- A store or manage-scripts from before this change finds no `asset_name`,
+  so it shows ssh-vault as unreleased and leaves any installed copy alone
+  until the device gets the new store and manage-scripts.
 - The first start offers Migrate my vault, as in phase 2.
 
 ## Phase 6: hardening (this version)
