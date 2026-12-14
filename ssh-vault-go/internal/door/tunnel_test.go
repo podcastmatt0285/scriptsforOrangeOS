@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -134,5 +135,80 @@ func TestTunnelWrongHolesFailProof(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("a packet with the wrong holes was accepted")
+	}
+}
+
+// Both sides sending bad requests at once must not stall the session: the
+// read loops queue their refusals instead of writing them, and a device
+// that floods faster than refusals go out is dropped.
+func TestTunnelBadRequestsDontStall(t *testing.T) {
+	host, cli, done, _ := tunnelPair(t, RekeyPolicy{}, nil)
+	defer done()
+	var wg sync.WaitGroup
+	for _, p := range []struct {
+		tn *Tunnel
+		id uint32
+	}{{cli, 2}, {host, 1}} {
+		wg.Add(1)
+		go func(tn *Tunnel, id uint32) {
+			defer wg.Done()
+			for i := 0; i < 5000; i++ {
+				if tn.write(kOpen, id, []byte{0}) != nil {
+					return
+				}
+			}
+		}(p.tn, p.id)
+	}
+	finished := make(chan struct{})
+	go func() { wg.Wait(); close(finished) }()
+	select {
+	case <-finished:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the session stalled with both sides refusing")
+	}
+
+	// A few bad requests are only refused; the session goes on.
+	h2, c2, done2, _ := tunnelPair(t, RekeyPolicy{}, nil)
+	defer done2()
+	for i := 0; i < 10; i++ {
+		if err := c2.write(kOpen, 2, []byte{0}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ch, err := c2.OpenChannel("nothing-here", nil, 5*time.Second)
+	if err == nil || !strings.Contains(err.Error(), "refused") {
+		t.Fatalf("expected a refusal, got %v, %v", ch, err)
+	}
+	select {
+	case <-h2.Done():
+		t.Fatal("the host ended the session over ten bad requests")
+	default:
+	}
+}
+
+// Close returns even when the other side has stopped reading.
+func TestTunnelCloseWhenPeerStopsReading(t *testing.T) {
+	a, b := net.Pipe()
+	defer b.Close()
+	holes := make([]byte, 3*SeedLen)
+	src := func() ([]byte, error) { return append([]byte(nil), holes...), nil }
+	var c2h, h2c [32]byte
+	host := newTunnel(roleHost, a, func(string) { a.Close() }, src, holes, c2h, h2c, RekeyPolicy{}, nil)
+	host.start() // nobody ever reads b
+	start := time.Now()
+	closed := make(chan struct{})
+	go func() { host.Close("bye"); close(closed) }()
+	select {
+	case <-closed:
+	case <-time.After(closeWait + 3*time.Second):
+		t.Fatal("Close hung on a peer that stopped reading")
+	}
+	if time.Since(start) < closeWait/2 {
+		t.Log("closed early (write failed fast)")
+	}
+	select {
+	case <-host.Done():
+	default:
+		t.Fatal("the tunnel didn't end")
 	}
 }
