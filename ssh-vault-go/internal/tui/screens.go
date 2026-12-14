@@ -6,8 +6,8 @@ import (
 
 	"github.com/podcastmatt0285/scriptsforOrangeOS/ssh-vault-go/internal/canvas"
 	"github.com/podcastmatt0285/scriptsforOrangeOS/ssh-vault-go/internal/core"
-	"github.com/podcastmatt0285/scriptsforOrangeOS/ssh-vault-go/internal/seclog"
 	"github.com/podcastmatt0285/scriptsforOrangeOS/ssh-vault-go/internal/theme"
+	"github.com/podcastmatt0285/scriptsforOrangeOS/ssh-vault-go/internal/vault"
 )
 
 // Minimum size, as in the bash get_term_size.
@@ -28,7 +28,7 @@ var dataDesk = desk{
 	items: []string{
 		"Connect / Switch Host Profile (Encrypted SSH + DB Tunnel)",
 		"Push Client SSH Public Key to Host (First-Time Setup)",
-		"Pair Vault 512 Key Bundle (Host <-> Client Sync)",
+		".v512 Sealed Files (Seal / Open with a Passphrase)",
 		"Host & Publish File / Folder / Media (with .v512 Seal)",
 		"Browse Hosted Catalog, Download & Auto-Decrypt",
 		"Stream Hosted Media Directly Over SSH Pipe",
@@ -37,7 +37,7 @@ var dataDesk = desk{
 	hints: []string{
 		"Link to the host. First time? Do Push Key first.",
 		"Once per host: copies your key, asks its password once.",
-		"Only for .v512 files: e on the host, then i here.",
+		"Seal or open a .v512 file with its own passphrase.",
 		"Run on the host: lists a file there for others to get.",
 		"See the host's file list; type an ID to download it.",
 		"Play audio/video from the host. Not for .v512 files.",
@@ -71,8 +71,8 @@ var securityDesk = desk{
 		"Live Network Traffic & Socket Bandwidth Gauge (RX / TX)",
 		"Postgres Database Health, Interface Bind & Session Monitor",
 		"Remote Device Telemetry (CPU, RAM, Load & Uptime via SSH)",
-		"Pair Vault 512 Key Bundle (Export Host / Import Client)",
-		"Scramble Keys (Triple-Layer 512 Epoch Rotation)",
+		".v512 Sealed Files (Seal / Open with a Passphrase)",
+		"Re-seal Old .v512 Files (from the Bash Version)",
 		"Force New Key Signing & Ban / Block / Report Malicious IP",
 	},
 	hints: []string{
@@ -81,8 +81,8 @@ var securityDesk = desk{
 		"Live upload and download speed. Press q to stop it.",
 		"Check the host's database answers, and who is using it.",
 		"CPU, memory and uptime of the host, or of this device.",
-		"Share the .v512 file key: e on the host, i on the client.",
-		"New keys now. Afterwards press p per host and re-pair.",
+		"Seal or open a .v512 file with its own passphrase.",
+		"Turn old bash .v512 files into passphrase-sealed ones.",
 		"New SSH key, block an IP, write a report, or read logs.",
 	},
 }
@@ -93,20 +93,22 @@ var settingsDesk = desk{
 		"Font & Glyph Mode (Nerd Unicode / Clean ASCII)",
 		"Edit Username & Device Name",
 		"Edit User Profile (Bio & Avatar Badge/Path)",
-		"Toggle Startup TOTP 2FA Gate",
+		"Change Door 1 Passphrase",
 		"Toggle Remote Control Host Approval Gate",
 		"Configure Tunnel Postgres Role, Database & Password",
 		"Configure Default Local Postgres URI",
+		"Idle Lock Timer (Minutes or Never)",
 	},
 	hints: []string{
 		"Each Enter switches to the next color scheme.",
 		"Use ASCII if you see boxes or ? instead of symbols.",
 		"The name shown on screen and put on new keys.",
 		"The short text and badge shown at the top.",
-		"Ask for the 6-digit code at start (ON) or not (OFF).",
+		"Change the passphrase that opens ssh-vault.",
 		"Host only: other devices must ask before remote use.",
 		"Database login that c uses on the host.",
 		"Database used when no host is connected.",
+		"Locks the app after this long with no key press.",
 	},
 }
 
@@ -205,7 +207,7 @@ func (m *Model) renderMain(c *canvas.Canvas) {
 		seg{Style: h, Text: "   "},
 		seg{Style: h + theme.White, Text: e.S.Avatar + " " + e.S.Username + "@" + e.S.Device})
 	c.PutSegs(1, 2,
-		seg{Style: h + t.Accent, Text: fmt.Sprintf("512-Vault Epoch #%s (%s)", e.Keys.Epoch(), e.Keys.MasterFP())},
+		seg{Style: h + t.Accent, Text: "Door 1: OPEN (lock " + idleText(e.S.IdleLockMinutes) + ")"},
 		seg{Style: h + theme.Muted, Text: "  │  Host:"},
 		seg{Style: h, Text: " "},
 		seg{Style: h + pick(e.Tunnel.Target != "", theme.OK, t.Alt), Text: canvas.Fit(tun, 28)},
@@ -239,7 +241,7 @@ func (m *Model) renderMain(c *canvas.Canvas) {
 		}
 	}
 	card(4, 0, 0, "[1] DATA TRANSFER & HOSTING", "OPEN DATA & HOSTING DESK", "Connect / Host / Download / Stream",
-		[3]seg{{Style: theme.Text, Text: "• Triple-Layer .v512 Encryption"}, {Style: theme.Text, Text: "• Postgres Catalog over SSH Tunnel"}, {Style: t.Alt, Text: "• Push SSH Key & Pair 512 Bundle"}})
+		[3]seg{{Style: theme.Text, Text: "• Passphrase-Sealed .v512 Files"}, {Style: theme.Text, Text: "• Postgres Catalog over SSH Tunnel"}, {Style: t.Alt, Text: "• Push SSH Key & Seal .v512"}})
 	card(4, rightX, 1, "[2] REMOTE CONTROL", "OPEN REMOTE TERMINAL DESK", "Encrypted Remote Shell & tmux",
 		[3]seg{{Style: theme.Text, Text: "• Multiplexed ChaCha20 + Ed25519"}, {Style: theme.Text, Text: "• Host Approval Gate & Queue"}, {Style: t.Alt, Text: "• Zero Agent-Forwarding & Audit"}})
 
@@ -257,12 +259,12 @@ func (m *Model) renderMain(c *canvas.Canvas) {
 		}
 	}
 	sysCard(0, 2, "[3] SECURITY DESK", "OPEN SECURITY COMMAND DESK", "Full SOC / NOC Monitoring",
-		[3]seg{{Style: theme.Text, Text: "• Traffic, Ports, Postgres & CPU"}, {Style: theme.Text, Text: "• Scramble 512 Keys / Ed25519"}, {Style: theme.Err, Text: "• Close / Ban / Block / Report"}})
+		[3]seg{{Style: theme.Text, Text: "• Traffic, Ports, Postgres & CPU"}, {Style: theme.Text, Text: "• Re-seal .v512 / New Ed25519"}, {Style: theme.Err, Text: "• Close / Ban / Block / Report"}})
 	sysCard(rightX, 3, "[4] SETTINGS & PROFILE", "OPEN SETTINGS & PROFILE", "Customize Appearance & Identity",
 		[3]seg{
 			{Style: theme.Text, Text: "• Theme: " + e.S.Theme + " | Glyphs: " + e.S.FontStyle},
 			{Style: theme.Text, Text: "• User: " + e.S.Username + " | DB: " + e.S.PGUser},
-			{Style: theme.Muted, Text: "• 2FA: " + onOff(e.S.TwoFA) + " | Gate: " + onOff(e.S.RequireApproval) + " | v" + core.Version}})
+			{Style: theme.Muted, Text: "• Lock: " + idleText(e.S.IdleLockMinutes) + " | Gate: " + onOff(e.S.RequireApproval) + " | v" + core.Version}})
 
 	if sysTop+sysH <= lines-3 {
 		if e.Tunnel.Target != "" {
@@ -271,7 +273,7 @@ func (m *Model) renderMain(c *canvas.Canvas) {
 			drawHintLine(c, lines-3, "First time: press p, then c. Press ? to learn more.")
 		}
 	}
-	drawKeyBar(c, lines-2, "c", "Connect", "p", "Push Key", "k", "Pair 512", "1-4", "Desk", "q", "Lock")
+	drawKeyBar(c, lines-2, "c", "Connect", "p", "Push Key", "k", ".v512", "1-4", "Desk", "q", "Lock")
 	drawStatus(c, m.status)
 }
 
@@ -299,7 +301,7 @@ func (m *Model) renderData(c *canvas.Canvas) {
 		seg{Text: " │ Postgres: "}, seg{Style: pgColor(pg), Text: fmt.Sprintf("%-12s", pg)},
 		seg{Text: " │ Alerts: "}, seg{Style: alertColor(m.alerts()), Text: fmt.Sprint(m.alerts())})
 	c.PutSegs(2, 3,
-		seg{Text: "Encryption: "}, seg{Style: t.Primary, Text: "Triple-Layer 512 (Epoch #" + e.Keys.Epoch() + ")"},
+		seg{Text: "Encryption: "}, seg{Style: t.Primary, Text: "Passphrase .v512 (XChaCha20)"},
 		seg{Text: " │ DB: "}, seg{Style: theme.Muted, Text: e.S.PGUser + "/" + e.S.PGName})
 
 	midH := lines - 7
@@ -329,7 +331,7 @@ func (m *Model) renderData(c *canvas.Canvas) {
 	c.PutSegs(10, rc, seg{Text: "DB Bind: "}, seg{Style: pick(strings.HasPrefix(exposed, "SAFE"), theme.OK, theme.Err), Text: canvas.Fit(exposed, ri-9)})
 	c.Put(12, rc, t.Accent, "Recent Security Events:")
 	row := 13
-	for _, l := range seclog.Tail(e.P.SecurityLog, 5) {
+	for _, l := range e.Log.Tail(5) {
 		if row >= 4+midH-1 {
 			break
 		}
@@ -370,12 +372,12 @@ func (m *Model) renderSecurity(c *canvas.Canvas) {
 	pg := m.pgState()
 	c.Box(0, 0, cols, 4, "⛨ SECURITY COMMAND DESK (SOC / NOC)", t.Border, t.Accent)
 	c.PutSegs(1, 3,
-		seg{Text: "Master 512 FP: "}, seg{Style: t.Accent, Text: fmt.Sprintf("%-18s", e.Keys.MasterFP())},
+		seg{Text: "Door 1: "}, seg{Style: t.Accent, Text: fmt.Sprintf("%-18s", "OPEN (Argon2id)")},
 		seg{Text: " │ SSH FP: "}, seg{Style: t.Alt, Text: canvas.Fit(e.SSHFingerprint(), 24)})
 	c.PutSegs(2, 3,
 		seg{Text: "Postgres: "}, seg{Style: pgColor(pg), Text: fmt.Sprintf("%-12s", pg)},
 		seg{Text: " │ Intrusion Alerts: "}, seg{Style: alertColor(m.alerts()), Text: fmt.Sprint(m.alerts())},
-		seg{Text: " │ Epoch: "}, seg{Style: t.Primary, Text: "#" + e.Keys.Epoch()})
+		seg{Text: " │ Lock: "}, seg{Style: t.Primary, Text: idleText(e.S.IdleLockMinutes)})
 	midH := lines - 7
 	c.Box(4, 0, cols, midH, "SECURITY & CRYPTO CONTROLS", t.Border, t.Accent)
 	step := 2
@@ -398,7 +400,7 @@ func (m *Model) renderSettings(c *canvas.Canvas) {
 	c.PutSegs(3, 3,
 		seg{Style: theme.Muted, Text: "Theme:"}, seg{Text: fmt.Sprintf(" %-9s │ ", e.S.Theme)},
 		seg{Style: theme.Muted, Text: "DB:"}, seg{Text: " " + e.S.PGUser + "/" + e.S.PGName + " │ "},
-		seg{Style: theme.Muted, Text: "2FA:"}, seg{Text: " "}, seg{Style: pick(e.S.TwoFA, theme.OK, theme.Warn), Text: onOff(e.S.TwoFA)},
+		seg{Style: theme.Muted, Text: "Lock:"}, seg{Text: " "}, seg{Style: pick(e.S.IdleLockMinutes > 0, theme.OK, theme.Warn), Text: idleText(e.S.IdleLockMinutes)},
 		seg{Text: " │ "}, seg{Style: theme.Muted, Text: "Gate:"}, seg{Text: " "}, seg{Style: pick(e.S.RequireApproval, theme.Warn, theme.OK), Text: onOff(e.S.RequireApproval)})
 	midH := lines - 8
 	c.Box(5, 0, cols, midH, "CUSTOMIZATION & PREFERENCES", t.Border, t.Accent)
@@ -412,10 +414,16 @@ func (m *Model) renderSettings(c *canvas.Canvas) {
 	drawStatus(c, m.status)
 }
 
-// renderAuth is the bash auth_gate screen in its three forms.
+// renderAuth is Door 1: the bash auth_gate screen, now asking for the
+// passphrase (or setting it up the first time). It draws only from the
+// snapshot in m.auth, because a vault may be opening in the background.
 func (m *Model) renderAuth(c *canvas.Canvas) {
-	e, t := m.env, m.env.Theme()
+	a := &m.auth
+	t := a.theme
 	w, h := 66, 16
+	if a.mode == authMigrated {
+		h = 18
+	}
 	if w > c.Cols-2 {
 		w = c.Cols - 2
 	}
@@ -427,50 +435,80 @@ func (m *Model) renderAuth(c *canvas.Canvas) {
 	if top < 1 {
 		top = 1
 	}
-	c.Box(top, left, w, h, "✦ SSH-VAULT ZERO-TRUST AUTH GATE", t.Border, t.Accent)
+	c.Box(top, left, w, h, "✦ SSH-VAULT DOOR 1", t.Border, t.Accent)
 	x := left + 3
-	c.PutSegs(top+2, x,
-		seg{Style: theme.Muted, Text: "Node:"}, seg{Text: " "}, seg{Style: theme.White, Text: e.S.Username + "@" + e.S.Device},
-		seg{Text: "   "}, seg{Style: theme.Muted, Text: "Epoch:"}, seg{Text: " "},
-		seg{Style: t.Accent, Text: "#" + e.Keys.Epoch() + " (" + e.Keys.MasterFP() + ")"})
 	hw := w - 6
-	a := &m.auth
+	c.PutSegs(top+2, x,
+		seg{Style: theme.Muted, Text: "Node:"}, seg{Text: " "}, seg{Style: theme.White, Text: canvas.Fit(a.who, hw-30)},
+		seg{Text: "   "}, seg{Style: theme.Muted, Text: "Vault:"}, seg{Text: " "},
+		seg{Style: pick(a.mode == authUnlock, theme.Warn, t.Accent), Text: a.vaultState()})
+	input := func(row int, label string) {
+		c.Put(row, x, "", label)
+		col := c.Put(row+2, x, t.Primary, "▸ ")
+		if a.busy {
+			c.Put(row+2, col, theme.Muted, "Checking…")
+			return
+		}
+		col = c.Put(row+2, col, "", strings.Repeat("•", min(len([]rune(a.input)), hw-4)))
+		c.Put(row+2, col, theme.White, "█")
+	}
 	switch a.mode {
-	case authProvision:
-		c.Put(top+4, x, t.Accent, "First-Run Vault Provisioning:")
-		drawHintAt(c, top+5, x, hw, "Add the secret below to an authenticator app now.")
-		c.PutSegs(top+6, x, seg{Text: "TOTP Secret: "}, seg{Style: t.Primary, Text: a.secret}, seg{Text: " (Save in Authenticator)"})
-		drawHintAt(c, top+7, x, hw, "Its 6-digit code unlocks ssh-vault from the next start.")
-		c.PutSegs(top+8, x, seg{Text: "SSH Key FP:  "}, seg{Style: t.Alt, Text: canvas.Fit(e.SSHFingerprint(), w-18)})
-		drawHintAt(c, top+9, x, hw, "That is this device's key ID. Nothing to do with it.")
-		c.Put(top+10, x, theme.Muted, "URI: otpauth://totp/SSH-Vault:"+e.S.Username+"?secret="+a.secret)
-		drawHintAt(c, top+11, x, hw, "(Some apps can read that link instead of the secret.)")
-		c.Put(top+12, x, theme.OK, "Press Enter to verify identity & unlock dashboard...")
-		drawHintAt(c, top+13, x, hw, "On the dashboard, press ? any time for help.")
-	case authKeyOnly:
-		c.PutSegs(top+5, x, seg{Style: theme.OK, Text: "Master 512 Key Verified:"}, seg{Text: " " + e.Keys.MasterFP()})
-		c.Put(top+8, x, t.Alt, "Press Enter to unlock SSH-Vault Dashboard...")
-		if !e.S.TwoFA {
-			drawHintAt(c, top+10, x, hw, "The startup code is off. Turn it on in Settings (4).")
-		}
-		drawHintAt(c, top+12, x, hw, "On the dashboard, press ? any time for help.")
-	default:
-		c.PutSegs(top+5, x,
-			seg{Style: theme.Muted, Text: "Master 512 Vault:"}, seg{Text: " "}, seg{Style: theme.Warn, Text: "LOCKED"},
-			seg{Text: "  │  "}, seg{Style: theme.Muted, Text: "2FA:"}, seg{Text: " "}, seg{Style: t.Alt, Text: "REQUIRED"})
-		if a.engineOK {
-			c.Put(top+7, x, "", "Enter 6-digit TOTP code:")
-			drawHintAt(c, top+12, x, hw, "The code is in your authenticator app under SSH-Vault.")
-			drawHintAt(c, top+13, x, hw, "It changes every 30 seconds. 3 wrong codes closes this.")
+	case authMigrateAsk:
+		c.Put(top+4, x, t.Accent, "Files from the bash ssh-vault were found.")
+		drawHintAt(c, top+5, x, hw, "Migrate moves your settings, saved hosts, SSH key,")
+		drawHintAt(c, top+6, x, hw, "database passwords and logs into one locked vault.")
+		drawHintAt(c, top+7, x, hw, "Old .v512 keys come too, only to open old files.")
+		drawHintAt(c, top+8, x, hw, "Old pairings are not carried over.")
+		c.PutSegs(top+10, x, seg{Style: t.Primary, Text: "m"}, seg{Text: "  Migrate my vault"})
+		c.PutSegs(top+11, x, seg{Style: t.Primary, Text: "n"}, seg{Text: "  Start fresh (old files stay where they are)"})
+	case authTOTPAsk:
+		c.Put(top+4, x, t.Accent, "The startup TOTP code is gone in this version.")
+		drawHintAt(c, top+5, x, hw, "The passphrase you pick next replaces it.")
+		drawHintAt(c, top+7, x, hw, "Delete the old TOTP secret from this device?")
+		drawHintAt(c, top+8, x, hw, "Either way, remove SSH-Vault from your authenticator app.")
+		c.PutSegs(top+10, x, seg{Style: t.Primary, Text: "y"}, seg{Text: "  Delete it"})
+		c.PutSegs(top+11, x, seg{Style: t.Primary, Text: "n"}, seg{Text: "  Keep it in the backup folder"})
+	case authCreate:
+		if a.step == 0 {
+			drawHintAt(c, top+4, x, hw, "Pick a passphrase. It opens ssh-vault on this device.")
+			drawHintAt(c, top+5, x, hw, "There is no way to recover it. A few words work well.")
+			input(top+7, fmt.Sprintf("Choose a passphrase (at least %d characters):", vault.MinPassphrase))
 		} else {
-			c.Put(top+7, x, "", "TOTP engine unavailable (Enter = local 512-key unlock):")
+			drawHintAt(c, top+4, x, hw, "Once more, to be sure it was typed right.")
+			input(top+7, "Type the passphrase again:")
 		}
-		col := c.Put(top+9, x, t.Primary, "▸ ")
-		col = c.Put(top+9, col, "", a.input)
-		c.Put(top+9, col, theme.White, "█")
-		if a.attempts > 0 {
-			c.Put(top+11, x, theme.Err, fmt.Sprintf("✗ Invalid TOTP code (%d/3 attempts). Try again.", a.attempts))
+		drawHintAt(c, top+13, x, hw, "Esc quits without setting anything up.")
+	case authMigrated:
+		c.Put(top+4, x, theme.OK, "✓ Your vault is ready.")
+		for i, l := range a.report {
+			if i > 9 {
+				break
+			}
+			c.Put(top+5+i, x, pick(strings.HasPrefix(l, "!"), theme.Warn, theme.Text), canvas.Fit(l, hw))
 		}
+		c.Put(top+16, x, t.Alt, "Press Enter to open the dashboard...")
+	case authNoVaultDry:
+		c.Put(top+5, x, theme.Warn, "Dry run: this device has no vault yet.")
+		drawHintAt(c, top+7, x, hw, "Start ssh-vault without --dry-run to set up Door 1.")
+		drawHintAt(c, top+9, x, hw, "Press Esc to quit.")
+	default:
+		if a.waiting() {
+			if a.locked {
+				c.Put(top+5, x, theme.Err, "Locked after 5 wrong passphrases.")
+			} else {
+				c.Put(top+5, x, theme.Warn, "Wrong passphrase.")
+			}
+			c.Put(top+7, x, "", "Try again in "+a.remaining()+".")
+			drawHintAt(c, top+12, x, hw, "Waiting is set by the app and stays after a restart.")
+			drawHintAt(c, top+13, x, hw, "Esc quits.")
+			break
+		}
+		input(top+5, "Enter your passphrase:")
+		drawHintAt(c, top+12, x, hw, "5 wrong in a row locks ssh-vault for 15 minutes.")
+		drawHintAt(c, top+13, x, hw, "Esc quits. On the dashboard, press ? for help.")
+	}
+	if a.msg != "" && a.mode != authMigrated {
+		c.Put(top+11, x, theme.Err, canvas.Fit(a.msg, hw))
 	}
 }
 

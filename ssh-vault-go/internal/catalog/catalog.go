@@ -67,11 +67,15 @@ CREATE TABLE IF NOT EXISTS audit_log (
     created_at TIMESTAMPTZ DEFAULT NOW()
 );`
 
-// DB is one Postgres connection string. Passwords come from the URI or
-// from the pgpass file named by PGPASSFILE, as with psql.
+// DB is one Postgres connection string. Passwords come from the URI or,
+// when it has none, from PasswordFor (the passwords kept inside the vault).
 type DB struct {
 	URI string
 }
+
+// PasswordFor looks up a stored password for a connection. ssh-vault sets
+// it to read from the open vault; it returns "" when there is none.
+var PasswordFor func(host, port, db, user string) string
 
 func (d DB) connect(ctx context.Context) (*pgconn.PgConn, error) {
 	if strings.TrimSpace(d.URI) == "" {
@@ -80,6 +84,10 @@ func (d DB) connect(ctx context.Context) (*pgconn.PgConn, error) {
 	cfg, err := pgconn.ParseConfig(d.URI)
 	if err != nil {
 		return nil, err
+	}
+	if cfg.Password == "" && PasswordFor != nil {
+		port := strconv.Itoa(int(cfg.Port))
+		cfg.Password = PasswordFor(cfg.Host, port, cfg.Database, cfg.User)
 	}
 	if cfg.ConnectTimeout == 0 || cfg.ConnectTimeout > ConnectTimeout {
 		cfg.ConnectTimeout = ConnectTimeout
@@ -262,8 +270,8 @@ func (d DB) Backends(ctx context.Context) (*Table, error) {
 }
 
 // UpdatePubkey records a re-signed key in vault_users.
-func (d DB) UpdatePubkey(ctx context.Context, user, pub string, epoch int) error {
-	return d.Exec(ctx, "UPDATE vault_users SET pubkey=$1, key_epoch=$2 WHERE username=$3", pub, epoch, user)
+func (d DB) UpdatePubkey(ctx context.Context, user, pub string) error {
+	return d.Exec(ctx, "UPDATE vault_users SET pubkey=$1 WHERE username=$2", pub, user)
 }
 
 func width(s string) int { return utf8.RuneCountInString(s) }

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/hex"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,14 +12,28 @@ import (
 	"testing"
 )
 
-func newStore(t *testing.T) Store {
+// legacyKeys is one epoch of bash-era keys made from a random master.
+type legacy struct {
+	ep string
+	k  LegacyEpoch
+}
+
+func newStore(t *testing.T) legacy {
 	t.Helper()
-	d := t.TempDir()
-	s := Store{KeyDir: filepath.Join(d, "keys"), ArchiveDir: filepath.Join(d, "keys", "archive")}
-	if err := s.Ensure(); err != nil {
-		t.Fatal(err)
-	}
-	return s
+	m := make([]byte, 64)
+	rand.Read(m)
+	return legacy{ep: "1", k: DeriveEpoch(hex.EncodeToString(m), 1)}
+}
+
+func (l legacy) keys() LegacyKeys {
+	return func(ep string) (LegacyEpoch, bool) { return l.k, ep == l.ep }
+}
+
+func (l legacy) Encrypt(in, out string) error { return SealLegacy(in, out, l.ep, l.k) }
+func (l legacy) Decrypt(in, out string) error { return OpenLegacy(in, out, l.keys()) }
+func (l legacy) Epoch() string                { return l.ep }
+func (l legacy) layerKeys(string) (string, string, error) {
+	return l.k.A, l.k.B, nil
 }
 
 func randomFile(t *testing.T, dir string, n int) (string, []byte) {
@@ -74,57 +89,34 @@ func TestTamperRejected(t *testing.T) {
 	}
 }
 
-func TestBundleAndArchive(t *testing.T) {
-	host := newStore(t)
-	client := newStore(t)
-	bundle, err := host.ExportBundle()
-	if err != nil {
-		t.Fatal(err)
+func TestReadBashKeys(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "keys")
+	m1 := strings.Repeat("a1", 64)
+	m2 := strings.Repeat("b2", 64)
+	write := func(d string, master string, ep int) {
+		os.MkdirAll(d, 0o700)
+		k := DeriveEpoch(master, ep)
+		os.WriteFile(filepath.Join(d, "master_512.key"), []byte(master+"\n"), 0o600)
+		os.WriteFile(filepath.Join(d, "layer_a_512.key"), []byte(k.A+"\n"), 0o600)
+		os.WriteFile(filepath.Join(d, "layer_b_512.key"), []byte(k.B+"\n"), 0o600)
 	}
-	dir := t.TempDir()
-	p, want := randomFile(t, dir, 3000)
-	if err := host.Encrypt(p, p+".v512"); err != nil {
-		t.Fatal(err)
+	write(dir, m2, 2)
+	os.WriteFile(filepath.Join(dir, "epoch"), []byte("2\n"), 0o600)
+	write(filepath.Join(dir, "archive", "epoch_1"), m1, 1)
+	cur, eps, err := ReadBashKeys(dir)
+	if err != nil || cur != 2 || len(eps) != 2 {
+		t.Fatalf("ReadBashKeys = %d %v %v", cur, eps, err)
 	}
-	pb, err := ParseBundle(" " + bundle[:20] + " " + bundle[20:])
-	if err != nil {
-		t.Fatal(err)
+	if eps[1] != DeriveEpoch(m1, 1) || eps[2] != DeriveEpoch(m2, 2) {
+		t.Fatal("wrong keys read")
 	}
-	if err := client.ImportBundle(pb); err != nil {
-		t.Fatal(err)
-	}
-	if client.MasterFP() != host.MasterFP() {
-		t.Fatal("fingerprints differ after import")
-	}
-	out := filepath.Join(dir, "o")
-	if err := client.Decrypt(p+".v512", out); err != nil {
-		t.Fatal(err)
-	}
-	got, _ := os.ReadFile(out)
-	if !bytes.Equal(got, want) {
-		t.Fatal("mismatch")
-	}
-	// After a scramble the old file still opens from the archive.
-	if _, _, err := client.Scramble(); err != nil {
-		t.Fatal(err)
-	}
-	if client.Epoch() != "2" {
-		t.Fatalf("epoch %s", client.Epoch())
-	}
-	os.Remove(out)
-	if err := client.Decrypt(p+".v512", out); err != nil {
-		t.Fatalf("archived epoch: %v", err)
-	}
-	if _, err := ParseBundle(strings.Replace(bundle, "|1|", "|2|", 1)); err != ErrBundleChecksum {
-		t.Fatalf("want checksum error, got %v", err)
-	}
-	if _, err := ParseBundle("VAULT512_BUNDLE|x|y|z"); err != ErrBundleFormat {
-		t.Fatalf("want format error, got %v", err)
+	if _, _, err := ReadBashKeys(t.TempDir()); err == nil {
+		t.Fatal("empty folder gave keys")
 	}
 }
 
 // bashEncrypt repeats the bash encrypt_triple_512 openssl commands.
-func bashEncrypt(t *testing.T, s Store, in, out string) {
+func bashEncrypt(t *testing.T, s legacy, in, out string) {
 	keyA, keyB, _ := s.layerKeys(s.Epoch())
 	tmp1, tmp2 := out+".1", out+".2"
 	run := func(pass string, args ...string) {
@@ -152,7 +144,7 @@ func bashEncrypt(t *testing.T, s Store, in, out string) {
 }
 
 // bashDecrypt repeats the bash decrypt_triple_512 openssl commands.
-func bashDecrypt(t *testing.T, s Store, in, out string) []byte {
+func bashDecrypt(t *testing.T, s legacy, in, out string) []byte {
 	keyA, keyB, _ := s.layerKeys(s.Epoch())
 	b, _ := os.ReadFile(in)
 	lines := strings.SplitN(string(b), "\n", 2)

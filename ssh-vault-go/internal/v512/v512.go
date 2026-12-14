@@ -1,18 +1,21 @@
-// Package v512 is the bash version's "Vault 512" layer, ported unchanged
-// for phase 1 so the Go and bash versions can open each other's files:
+// Package v512 seals files as .v512.
 //
-//   - one random 512-bit master per epoch, with layer keys A and B made as
-//     SHA-512("master|ORANGEOS-LAYER-A-EP<n>") and likewise for B;
-//   - .v512 files: AES-256-CTR under key A, then AES-256-CBC under key B,
-//     each in OpenSSL's "Salted__" format with PBKDF2-SHA512 (100,000
-//     rounds), base64 on one line under a V512_HEADER line;
-//   - the pairing bundle VAULT512_BUNDLE|epoch|master|check.
+// New files (from phase 2) use format 2: XChaCha20-Poly1305 in 64 KiB
+// chunks (the STREAM construction, so a cut-off or reordered file is
+// caught), with a key stretched from a passphrase by Argon2id and a random
+// salt. Nothing about the original file is in the header.
 //
-// The design's phase 2 replaces all of this with an authenticated format
-// whose key comes from a passphrase; this package then becomes the reader
-// for old files. The OpenSSL format is implemented natively, so openssl is
-// no longer needed. Files made by the bash gpg fallback are still opened
-// through the gpg program.
+// Files made by the bash version (format 1) still open, given the old
+// layer keys kept in the vault by Migrate my vault:
+//
+//   - layer keys A and B per epoch, SHA-512("master|ORANGEOS-LAYER-A-EP<n>")
+//     and likewise for B;
+//   - AES-256-CTR under key A, then AES-256-CBC under key B, each in
+//     OpenSSL's "Salted__" format with PBKDF2-SHA512 (100,000 rounds),
+//     base64 under a V512_HEADER line.
+//
+// The OpenSSL format is implemented natively. Files made by the bash gpg
+// fallback are still opened through the gpg program.
 package v512
 
 import (
@@ -39,21 +42,20 @@ import (
 const (
 	pbkdfIter  = 100000
 	headerTag  = "V512_HEADER"
-	bundleTag  = "VAULT512_BUNDLE"
 	opensslTag = "Salted__"
 )
 
-// Store is the key folder of one device.
-type Store struct {
-	KeyDir     string
-	ArchiveDir string
-	DryRun     bool
+// ErrNoLegacyKey means an old file's epoch key isn't in the vault.
+var ErrNoLegacyKey = errors.New("this old .v512 file needs a Vault 512 key this device doesn't have")
+
+// LegacyEpoch is one bash-era epoch's layer keys.
+type LegacyEpoch struct {
+	A string `json:"a"`
+	B string `json:"b"`
 }
 
-func (s Store) epochFile() string  { return filepath.Join(s.KeyDir, "epoch") }
-func (s Store) masterFile() string { return filepath.Join(s.KeyDir, "master_512.key") }
-func (s Store) layerA() string     { return filepath.Join(s.KeyDir, "layer_a_512.key") }
-func (s Store) layerB() string     { return filepath.Join(s.KeyDir, "layer_b_512.key") }
+// LegacyKeys looks up an epoch's layer keys.
+type LegacyKeys func(epoch string) (LegacyEpoch, bool)
 
 // SHA512Hex is `sha512sum | awk '{print $1}'` of a string.
 func SHA512Hex(s string) string {
@@ -64,205 +66,55 @@ func SHA512Hex(s string) string {
 // DeriveLayer is the bash derive_512_subkey.
 func DeriveLayer(master, label string) string { return SHA512Hex(master + "|" + label) }
 
-// Epoch returns the current epoch number as text ("0" when there is none).
-func (s Store) Epoch() string {
-	b, err := os.ReadFile(s.epochFile())
-	if err != nil {
-		return "0"
-	}
-	return strings.TrimSpace(string(b))
-}
-
-// MasterFP is the first 16 hex digits of the SHA-512 of the master key
-// file, or "uninitialized".
-func (s Store) MasterFP() string {
-	b, err := os.ReadFile(s.masterFile())
-	if err != nil {
-		return "uninitialized"
-	}
-	sum := sha512.Sum512(b)
-	return hex.EncodeToString(sum[:])[:16]
-}
-
-func randomHex64() (string, error) {
-	b := make([]byte, 64)
-	if _, err := rand.Read(b); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(b), nil
-}
-
-func write600(path, text string) error {
-	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
-		return err
-	}
-	return os.Chmod(path, 0o600)
-}
-
-// writeEpoch writes the epoch, master and both layer keys.
-func (s Store) writeEpoch(epoch int, master string) error {
+// DeriveEpoch makes an epoch's layer keys from its master, as bash did.
+func DeriveEpoch(master string, epoch int) LegacyEpoch {
 	ep := strconv.Itoa(epoch)
-	if err := write600(s.epochFile(), ep+"\n"); err != nil {
-		return err
-	}
-	if err := write600(s.masterFile(), master+"\n"); err != nil {
-		return err
-	}
-	if err := write600(s.layerA(), DeriveLayer(master, "ORANGEOS-LAYER-A-EP"+ep)+"\n"); err != nil {
-		return err
-	}
-	return write600(s.layerB(), DeriveLayer(master, "ORANGEOS-LAYER-B-EP"+ep)+"\n")
+	return LegacyEpoch{A: DeriveLayer(master, "ORANGEOS-LAYER-A-EP"+ep), B: DeriveLayer(master, "ORANGEOS-LAYER-B-EP"+ep)}
 }
 
-// Ready reports whether all four key files exist.
-func (s Store) Ready() bool {
-	for _, f := range []string{s.masterFile(), s.layerA(), s.layerB(), s.epochFile()} {
-		if _, err := os.Stat(f); err != nil {
-			return false
+var reDigits = regexp.MustCompile(`^[0-9]+$`)
+
+// ReadBashKeys reads a bash key folder (keys/ with archive/epoch_N/ under
+// it) for migration. It returns the current epoch and every epoch's layer
+// keys it could find. Layer key files are read as written, so files bash
+// sealed always open with exactly the keys bash used.
+func ReadBashKeys(keyDir string) (current int, epochs map[int]LegacyEpoch, err error) {
+	epochs = map[int]LegacyEpoch{}
+	read := func(dir string) (LegacyEpoch, bool) {
+		a, e1 := os.ReadFile(filepath.Join(dir, "layer_a_512.key"))
+		b, e2 := os.ReadFile(filepath.Join(dir, "layer_b_512.key"))
+		if e1 == nil && e2 == nil && firstLine(a) != "" && firstLine(b) != "" {
+			return LegacyEpoch{A: firstLine(a), B: firstLine(b)}, true
+		}
+		return LegacyEpoch{}, false
+	}
+	if b, e := os.ReadFile(filepath.Join(keyDir, "epoch")); e == nil {
+		current, _ = strconv.Atoi(strings.TrimSpace(string(b)))
+	}
+	if current > 0 {
+		if k, ok := read(keyDir); ok {
+			epochs[current] = k
 		}
 	}
-	return true
-}
-
-// Ensure creates epoch 1 when any key file is missing, as the bash
-// ensure_triple_512_keys did.
-func (s Store) Ensure() error {
-	if s.Ready() {
-		return nil
-	}
-	if err := os.MkdirAll(s.KeyDir, 0o700); err != nil {
-		return err
-	}
-	m, err := randomHex64()
-	if err != nil {
-		return err
-	}
-	return s.writeEpoch(1, m)
-}
-
-// archive copies the current key files (and any extra files) into
-// archive/epoch_<current>.
-func (s Store) archive(extra ...string) error {
-	dir := filepath.Join(s.ArchiveDir, "epoch_"+s.Epoch())
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	_ = os.Chmod(dir, 0o700)
-	for _, f := range append([]string{s.masterFile(), s.layerA(), s.layerB()}, extra...) {
-		b, err := os.ReadFile(f)
-		if err != nil {
-			continue
-		}
-		_ = write600(filepath.Join(dir, filepath.Base(f)), string(b))
-	}
-	return nil
-}
-
-func (s Store) master() (string, error) {
-	b, err := os.ReadFile(s.masterFile())
-	if err != nil {
-		return "", err
-	}
-	return strings.TrimSpace(string(b)), nil
-}
-
-// ExportBundle returns VAULT512_BUNDLE|epoch|master|check.
-func (s Store) ExportBundle() (string, error) {
-	if err := s.Ensure(); err != nil {
-		return "", err
-	}
-	m, err := s.master()
-	if err != nil {
-		return "", err
-	}
-	ep := s.Epoch()
-	return fmt.Sprintf("%s|%s|%s|%s", bundleTag, ep, m, SHA512Hex(ep + "|" + m)[:16]), nil
-}
-
-var (
-	reDigits = regexp.MustCompile(`^[0-9]+$`)
-	reHex128 = regexp.MustCompile(`^[0-9a-fA-F]{128}$`)
-)
-
-// Bundle errors, worded as the bash version printed them.
-var (
-	ErrBundleFormat   = errors.New("Invalid Vault 512 Pairing Bundle format.")
-	ErrBundleChecksum = errors.New("Bundle checksum mismatch (corrupted or truncated).")
-)
-
-// ParsedBundle is a checked pairing bundle.
-type ParsedBundle struct {
-	Epoch  string
-	Master string
-	Check  string
-}
-
-// ParseBundle checks a pasted bundle. Spaces are ignored, as in bash.
-func ParseBundle(raw string) (ParsedBundle, error) {
-	raw = strings.Join(strings.Fields(raw), "")
-	parts := strings.Split(raw, "|")
-	for len(parts) < 4 {
-		parts = append(parts, "")
-	}
-	magic, ep, master, chk := parts[0], parts[1], parts[2], strings.Join(parts[3:], "|")
-	// The bash check only looked at the length; the Go version also
-	// requires hex so the key files always hold what bash itself writes.
-	if magic != bundleTag || !reDigits.MatchString(ep) || !reHex128.MatchString(master) {
-		return ParsedBundle{}, ErrBundleFormat
-	}
-	if chk != SHA512Hex(ep + "|" + master)[:16] {
-		return ParsedBundle{}, ErrBundleChecksum
-	}
-	return ParsedBundle{Epoch: ep, Master: master, Check: chk}, nil
-}
-
-// ImportBundle archives the current epoch and installs the bundle's.
-func (s Store) ImportBundle(b ParsedBundle) error {
-	if _, err := os.Stat(s.masterFile()); err == nil {
-		if err := s.archive(); err != nil {
-			return err
+	arch, e := os.ReadDir(filepath.Join(keyDir, "archive"))
+	if e == nil {
+		for _, d := range arch {
+			n, cerr := strconv.Atoi(strings.TrimPrefix(d.Name(), "epoch_"))
+			if !d.IsDir() || cerr != nil || !strings.HasPrefix(d.Name(), "epoch_") {
+				continue
+			}
+			if _, have := epochs[n]; have {
+				continue
+			}
+			if k, ok := read(filepath.Join(keyDir, "archive", d.Name())); ok {
+				epochs[n] = k
+			}
 		}
 	}
-	ep, err := strconv.Atoi(b.Epoch)
-	if err != nil {
-		return ErrBundleFormat
+	if len(epochs) == 0 {
+		return current, epochs, errors.New("no Vault 512 keys found")
 	}
-	return s.writeEpoch(ep, b.Master)
-}
-
-// Scramble archives the current epoch (and the SSH key files given) and
-// makes epoch+1 with a fresh master. It returns the old and new epochs.
-func (s Store) Scramble(sshFiles ...string) (oldEp, newEp int, err error) {
-	if err = s.Ensure(); err != nil {
-		return
-	}
-	oldEp, _ = strconv.Atoi(s.Epoch())
-	newEp = oldEp + 1
-	if err = s.archive(sshFiles...); err != nil {
-		return
-	}
-	m, err := randomHex64()
-	if err != nil {
-		return
-	}
-	err = s.writeEpoch(newEp, m)
-	return
-}
-
-// layerKeys returns keys A and B for an epoch, from the current key folder
-// or from the archive.
-func (s Store) layerKeys(epoch string) (a, b string, err error) {
-	dir := s.KeyDir
-	if epoch != s.Epoch() {
-		dir = filepath.Join(s.ArchiveDir, "epoch_"+epoch)
-	}
-	ab, err1 := os.ReadFile(filepath.Join(dir, "layer_a_512.key"))
-	bb, err2 := os.ReadFile(filepath.Join(dir, "layer_b_512.key"))
-	if err1 != nil || err2 != nil {
-		return "", "", fmt.Errorf("no keys for epoch %s", epoch)
-	}
-	// openssl -pass fd:3 reads one line; $(cat) dropped the newline.
-	return firstLine(ab), firstLine(bb), nil
+	return current, epochs, nil
 }
 
 func firstLine(b []byte) string {
@@ -466,26 +318,17 @@ func fileSHA512(path string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-// Encrypt seals infile into outfile exactly as the bash openssl engine did.
-func (s Store) Encrypt(infile, outfile string) error {
+// SealLegacy writes a format 1 file exactly as the bash openssl engine did.
+// ssh-vault no longer makes these; it is kept for compatibility tests.
+func SealLegacy(infile, outfile, ep string, k LegacyEpoch) error {
 	fi, err := os.Stat(infile)
 	if err != nil || !fi.Mode().IsRegular() {
 		return fmt.Errorf("not a regular file: %s", infile)
 	}
-	if err := s.Ensure(); err != nil {
-		return err
-	}
-	ep := s.Epoch()
-	keyA, keyB, err := s.layerKeys(ep)
-	if err != nil {
-		return err
-	}
+	keyA, keyB := k.A, k.B
 	plainSHA, err := fileSHA512(infile)
 	if err != nil {
 		return err
-	}
-	if s.DryRun {
-		return nil
 	}
 	in, err := os.Open(infile)
 	if err != nil {
@@ -599,10 +442,10 @@ func (s *stripNewlines) Read(p []byte) (int, error) {
 	}
 }
 
-// Decrypt opens a .v512 file into outfile. It checks the seal before
+// OpenLegacy opens a format 1 file into outfile. It checks the seal before
 // decrypting and the original file's SHA-512 after, as bash did. On any
 // failure nothing is left at outfile.
-func (s Store) Decrypt(infile, outfile string) error {
+func OpenLegacy(infile, outfile string, keys LegacyKeys) error {
 	h, err := ReadHeader(infile)
 	if err != nil {
 		return err
@@ -621,10 +464,11 @@ func (s Store) Decrypt(infile, outfile string) error {
 	if hex.EncodeToString(seal.Sum(nil)) != h.Seal {
 		return errors.New("seal mismatch")
 	}
-	keyA, keyB, err := s.layerKeys(h.Epoch)
-	if err != nil {
-		return err
+	k, ok := keys(h.Epoch)
+	if !ok {
+		return fmt.Errorf("%w (epoch %s)", ErrNoLegacyKey, h.Epoch)
 	}
+	keyA, keyB := k.A, k.B
 
 	dir := filepath.Dir(outfile)
 	out, err := os.CreateTemp(dir, ".v512-dec-*")
