@@ -26,7 +26,7 @@ Start the manager to open its full-screen dashboard. It discovers **executable**
 - `~/.local/bin` — user-level scripts and customizations
 - `/usr/local/bin` — local system-wide scripts
 
-The dashboard shows discovered scripts as **LIVE** and unfinished blueprints as **DRAFT**. Select an entry to inspect its description, path, size, and a source preview. From the control panel you can run a script, edit custom scripts in `nano`, copy a packaged script to `~/.local/bin` to customize it safely without being overwritten on package upgrades, view its full path, or publish a draft into `/usr/local/bin`.
+The dashboard shows discovered scripts as **LIVE** and unfinished blueprints as **DRAFT**. Select an entry to inspect its description, path, size, and its instructions: the script's README when it has one, or otherwise the description, flags and usage from its own header (never its code). Press **I** to read the instructions full-screen. From the control panel you can run a script, edit custom scripts in `nano`, copy a packaged script to `~/.local/bin` to customize it safely without being overwritten on package upgrades, view its full path, or publish a draft into `/usr/local/bin`.
 
 The blueprint wizard creates drafts in `~/.incomplete_scripts`. It asks for a script name, short description, and optional command-line flags, then writes an executable Bash template with a header, color helpers, a dry-run helper, and a placeholder for your task-specific commands. Review and complete the generated script before publishing it.
 
@@ -41,7 +41,7 @@ The manager reads a few comment lines at the top of a script to discover it and 
 # ARGS: --dry-run --verbose
 ```
 
-`CUSTOM_SCRIPT` is the discovery marker. `# DESC:` supplies the displayed description, and `# ARGS:` tells the manager which optional flags to offer in its run-options screen. The manager starts a managed script with `--run` and adds only the flags selected in that screen. Scripts should handle `--run` if they have their own argument parser.
+`CUSTOM_SCRIPT` is the discovery marker. `# DESC:` supplies the displayed description, and `# ARGS:` tells the manager which optional flags to offer in its run-options screen. To give one of your own scripts proper instructions, put a Markdown file named after it beside it (for example `~/.local/bin/backup-notes.md`); the manager shows that file in place of the header. The manager starts a managed script with `--run` and adds only the flags selected in that screen. Scripts should handle `--run` if they have their own argument parser.
 
 #### Dashboard keys
 
@@ -50,6 +50,7 @@ The manager reads a few comment lines at the top of a script to discover it and 
 - **R** — run a live script or publish a selected draft
 - **E** — edit the selected script
 - **N** — create a new blueprint
+- **I** — read the selected script's instructions full-screen (scroll with Up/Down, Space and B)
 - **Q** or **Esc** — quit or go back where supported
 - **Space** — toggle a flag in the run-options screen
 

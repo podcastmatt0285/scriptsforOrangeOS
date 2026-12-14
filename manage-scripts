@@ -2,13 +2,15 @@
 # SCRIPT ARCHITECT - Full-Screen Interactive CLI Script Manager
 
 APP_NAME="scriptsfororangeos"
-APP_VERSION="0.1.1"
+APP_VERSION="0.3.2"
 GITHUB_REPO="podcastmatt0285/scriptsforOrangeOS"
 LIB_DIR="${PREFIX:-/usr}/lib/scriptsfororangeos"
 SCRIPT_DIR="/usr/local/bin"
 USER_BIN_DIR="$HOME/.local/bin"
 STORE_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/manage-scripts/store"
 STORE_CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/manage-scripts/store.conf"
+DOC_DIR="${PREFIX:-/usr}/share/doc/scriptsfororangeos"
+DOC_CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/manage-scripts/docs"
 DRAFT_DIR="$HOME/.incomplete_scripts"
 SELF_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 SKIP_UPDATE_CHECK=0
@@ -220,6 +222,439 @@ get_script_args() {
     grep -a -i "^# ARGS:" "$path" 2>/dev/null | head -n 1 | sed 's/^# ARGS:[[:space:]]*//I'
 }
 
+# ==============================================================================
+# INSTRUCTIONS (README OR SCRIPT HEADER)
+# ==============================================================================
+# The dashboard and the control panel show a script's instructions, not its
+# code. They come from the first of these that exists:
+#   1. <name>.md beside the script (your own notes for your own scripts)
+#   2. the script's guide in a cloned repository (docs/<name>.md, or the
+#      "readme" path its store.json entry names)
+#   3. the guide the .deb installs in $DOC_DIR
+#   4. the guide downloaded into $DOC_CACHE_DIR (Termux and store scripts)
+#   5. the script's own header: # DESC:, # ARGS:, its usage line and the
+#      comment block at its top
+BUILTIN_DOC_NAMES="cleanup store"
+
+doc_http_get() {
+    local url="$1"
+    if command -v curl >/dev/null 2>&1; then
+        curl -fsSL --connect-timeout 3 --max-time 8 "$url" 2>/dev/null || true
+    elif command -v wget >/dev/null 2>&1; then
+        wget -qO- --timeout=8 "$url" 2>/dev/null || true
+    fi
+}
+
+doc_http_download() {
+    local url="$1" dest="$2"
+    if command -v curl >/dev/null 2>&1; then
+        curl -fsSL --connect-timeout 3 --max-time 15 -o "$dest" "$url" 2>/dev/null
+    elif command -v wget >/dev/null 2>&1; then
+        wget -qO "$dest" --timeout=15 "$url" 2>/dev/null
+    else
+        return 1
+    fi
+}
+
+read_local_registry() {
+    if [ -f "$LIB_DIR/store.json" ]; then
+        cat "$LIB_DIR/store.json"
+    elif [ -f "$SELF_DIR/store.json" ]; then
+        cat "$SELF_DIR/store.json"
+    fi
+}
+
+# get_store_doc_entries prints "name|tag_prefix|readme" for every entry of
+# the store.json text given as $1.
+get_store_doc_entries() {
+    printf "%s\n" "$1" | awk '
+    BEGIN { in_str=0; esc=0; key=""; val=""; got_key=0; depth=0 }
+    {
+        n = length($0)
+        for (i = 1; i <= n; i++) {
+            c = substr($0, i, 1)
+            if (in_str) {
+                if (esc) { val = val c; esc = 0 }
+                else if (c == "\\") { esc = 1 }
+                else if (c == "\"") {
+                    in_str = 0
+                    if (got_key == 1) {
+                        if (key == "name") name = val
+                        else if (key == "tag_prefix") prefix = val
+                        else if (key == "readme") readme = val
+                        got_key = 0; key = ""
+                    } else { key = val; got_key = 2 }
+                    val = ""
+                } else { val = val c }
+            } else {
+                if (c == "\"") { in_str = 1; val = "" }
+                else if (c == ":" && got_key == 2) { got_key = 1 }
+                else if (c == "{") { depth++; got_key = 0; if (depth == 2) { name=""; prefix=""; readme="" } }
+                else if (c == "}") { if (depth == 2 && name != "") print name "|" prefix "|" readme; depth--; got_key = 0 }
+                else if (c == "," || c == "]") { got_key = 0 }
+            }
+        }
+    }'
+}
+
+# is_safe_doc_path accepts a relative path to a Markdown file inside the
+# repository, with no ".." in it.
+is_safe_doc_path() {
+    [[ "$1" =~ ^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*\.md$ ]] && [[ "$1" != *..* ]]
+}
+
+# get_repo_doc_path prints where a script's guide lives in the repository:
+# docs/<name>.md for a built-in tool, or the "readme" of its store.json entry.
+get_repo_doc_path() {
+    local name="$1" reg_json e_name e_prefix e_readme
+    if [[ " $BUILTIN_DOC_NAMES " == *" $name "* ]]; then
+        echo "docs/${name}.md"
+        return
+    fi
+    reg_json=$(read_local_registry)
+    [ -z "$reg_json" ] && return
+    while IFS='|' read -r e_name e_prefix e_readme; do
+        if [ "$e_name" = "$name" ] && [ -n "$e_readme" ] && is_safe_doc_path "$e_readme"; then
+            echo "$e_readme"
+            return
+        fi
+    done < <(get_store_doc_entries "$reg_json")
+}
+
+# find_instructions_file prints the guide to show for a script, or nothing.
+find_instructions_file() {
+    local name="$1" path="$2" dir repo_path
+    dir=$(dirname "$path")
+    if [ -f "$dir/$name.md" ] && [ -r "$dir/$name.md" ]; then
+        echo "$dir/$name.md"
+        return
+    fi
+    repo_path=$(get_repo_doc_path "$name")
+    if [ -n "$repo_path" ] && [ -f "$SELF_DIR/$repo_path" ]; then
+        echo "$SELF_DIR/$repo_path"
+        return
+    fi
+    if [ -f "$DOC_DIR/$name.md" ]; then
+        echo "$DOC_DIR/$name.md"
+        return
+    fi
+    if [ -s "$DOC_CACHE_DIR/$name.md" ]; then
+        echo "$DOC_CACHE_DIR/$name.md"
+    fi
+}
+
+# script_header_markdown builds instructions from the script itself when it
+# has no guide: its description, flags, usage line and top comment block.
+script_header_markdown() {
+    local name="$1" path="$2" desc args usage notes
+    desc=$(get_script_description "$path")
+    args=$(get_script_args "$path")
+
+    printf "# %s\n\n%s\n" "$name" "$desc"
+
+    if [ -n "$args" ]; then
+        printf "\n## Options\n\nmanage-scripts starts it with --run and the flags you tick:\n\n"
+        local flag
+        for flag in $args; do
+            printf -- "- %s\n" "$flag"
+        done
+    fi
+
+    if is_compiled_program "$path"; then
+        printf "\n## Instructions\n\n"
+        if [ -n "$(get_repo_doc_path "$name")" ]; then
+            printf "%s is a compiled program. Its full guide downloads the next time manage-scripts starts with a network connection.\n" "$name"
+        else
+            printf "%s is a compiled program and has no guide yet. Put a %s.md file beside it to show one here.\n" "$name" "$name"
+        fi
+        return
+    fi
+
+    local name_sed
+    name_sed=$(printf "%s" "$name" | sed 's/[\/&]/\\&/g')
+    usage=$(grep -a -m 1 'Usage:' "$path" 2>/dev/null | sed \
+        -e 's/.*Usage:/Usage:/' \
+        -e 's/\$(basename "\$0")/'"$name_sed"'/g' \
+        -e 's/\$(basename \$0)/'"$name_sed"'/g' \
+        -e 's/\$0/'"$name_sed"'/g' \
+        -e "s/[\"'].*\$//")
+    if [ -n "$usage" ]; then
+        printf "\n## Usage\n\n\`\`\`\n%s\n\`\`\`\n" "$usage"
+    fi
+
+    notes=$(awk '
+        NR == 1 && /^#!/ { next }
+        /^#/ {
+            if ($0 ~ /^#[[:space:]]*(CUSTOM_SCRIPT|DESC:|ARGS:)/) next
+            line = $0
+            sub(/^#[[:space:]]?/, "", line)
+            if (line ~ /^[[:space:]=#*~_-]*$/) next
+            print line
+            next
+        }
+        { exit }
+    ' "$path" 2>/dev/null)
+    if [ -n "$notes" ]; then
+        printf "\n## Notes\n\n%s\n" "$notes"
+    fi
+
+    printf "\n> Tip: put a %s.md file beside this script to show your own instructions here.\n" "$name"
+}
+
+# render_markdown turns Markdown on stdin into "KIND<TAB>text" lines wrapped
+# to WIDTH. KIND is H (heading), T (text), Q (quote), C (code) or B (blank).
+render_markdown() {
+    local width="$1"
+    tr -d '\000-\010\013-\037\177' | awk -v w="$width" '
+    function inline(s,   inner, idx, txt) {
+        gsub(/!\[/, "[", s)
+        while (match(s, /\[[^]]*\]\([^)]*\)/)) {
+            inner = substr(s, RSTART, RLENGTH)
+            idx = index(inner, "](")
+            txt = substr(inner, 2, idx - 2)
+            s = substr(s, 1, RSTART - 1) txt substr(s, RSTART + RLENGTH)
+        }
+        gsub(/\*\*/, "", s)
+        gsub(/`/, "", s)
+        gsub(/<br *\/?>/, " ", s)
+        return s
+    }
+    function spaces(k,   out) { out = ""; while (k-- > 0) out = out " "; return out }
+    function emit(kind, text, pre, hang,   n, words, i, cur, started) {
+        n = split(text, words, / +/)
+        cur = ""; started = 0
+        for (i = 1; i <= n; i++) {
+            if (words[i] == "") continue
+            if (!started) { cur = pre words[i]; started = 1; continue }
+            if (length(cur) + 1 + length(words[i]) > W) { print kind "\t" cur; cur = hang words[i] }
+            else cur = cur " " words[i]
+        }
+        if (started) print kind "\t" cur
+        blank = 0
+    }
+    function gap() { if (!blank) print "B\t"; blank = 1 }
+    BEGIN { W = w + 0; if (W < 10) W = 10; incode = 0; blank = 1 }
+    {
+        line = $0
+        if (line ~ /^[ \t]*```/) { incode = !incode; next }
+        if (incode) { gsub(/\t/, "    ", line); print "C\t  " line; blank = 0; next }
+        gsub(/\t/, "    ", line)
+        if (line ~ /^[ ]*<!--.*-->[ ]*$/) next
+        if (line ~ /^[ ]*$/) { gap(); next }
+        if (line ~ /^ *(-{3,}|\*{3,}|_{3,}) *$/) { gap(); next }
+        if (line ~ /^ *\|/) {
+            if (line ~ /^ *\|[ :|-]+\| *$/) next
+            t = line; sub(/^ *\|/, "", t); sub(/\| *$/, "", t)
+            nc = split(t, cells, "|"); out = ""
+            for (ci = 1; ci <= nc; ci++) {
+                c = cells[ci]; gsub(/^ +| +$/, "", c)
+                out = out (ci > 1 ? "  |  " : "") c
+            }
+            emit("T", inline(out), "", "    ")
+            next
+        }
+        if (match(line, /^#+ +/)) {
+            t = substr(line, RLENGTH + 1)
+            gap()
+            emit("H", inline(t), "", "")
+            next
+        }
+        if (line ~ /^ *>/) {
+            t = line; sub(/^ *> ?/, "", t)
+            if (t ~ /^ *$/) { gap(); next }
+            emit("Q", inline(t), "  ", "  ")
+            next
+        }
+        if (match(line, /^ *[-*+] +/)) {
+            ind = line; sub(/[^ ].*$/, "", ind)
+            t = substr(line, RLENGTH + 1)
+            emit("T", inline(t), ind "- ", spaces(length(ind) + 2))
+            next
+        }
+        if (match(line, /^ *[0-9]+[.)] +/)) {
+            pre = substr(line, 1, RLENGTH)
+            t = substr(line, RLENGTH + 1)
+            emit("T", inline(t), pre, spaces(length(pre)))
+            next
+        }
+        sub(/^ +/, "", line)
+        emit("T", inline(line), "", "")
+    }'
+}
+
+# get_script_instructions prints a script's instructions as render_markdown
+# lines wrapped to WIDTH. Its first line is "S<TAB>source", naming where the
+# instructions came from.
+get_script_instructions() {
+    local name="$1" path="$2" width="$3" doc
+    doc=$(find_instructions_file "$name" "$path")
+    if [ -n "$doc" ]; then
+        printf "S\tREADME\n"
+        render_markdown "$width" < "$doc"
+    else
+        printf "S\tscript header\n"
+        script_header_markdown "$name" "$path" | render_markdown "$width"
+    fi
+}
+
+# instr_style sets INSTR_STYLE to the colors for one render_markdown kind.
+instr_style() {
+    case "$1" in
+        H) INSTR_STYLE="$BOLD$C_SUBTITLE" ;;
+        C) INSTR_STYLE="$C_PATH" ;;
+        Q) INSTR_STYLE="$C_MUTED" ;;
+        *) INSTR_STYLE="$C_TEXT" ;;
+    esac
+}
+
+# fetch_doc_to_cache downloads one guide from the repository's main branch
+# into DOC_CACHE_DIR, unless the cached copy of it is under a day old.
+fetch_doc_to_cache() {
+    local name="$1" repo_path="$2"
+    local dest="$DOC_CACHE_DIR/$name.md" src_file="$DOC_CACHE_DIR/.$name.src"
+    local want="main/$repo_path" tmp
+    [[ "$name" =~ ^[A-Za-z0-9._-]+$ ]] || return 0
+    is_safe_doc_path "$repo_path" || return 0
+    if [ -s "$dest" ] && [ "$(cat "$src_file" 2>/dev/null)" = "$want" ] && \
+       [ -n "$(find "$dest" -mmin -1440 2>/dev/null)" ]; then
+        return 0
+    fi
+    tmp=$(mktemp "$DOC_CACHE_DIR/.dl.XXXXXX") || return 0
+    if doc_http_download "https://raw.githubusercontent.com/${GITHUB_REPO}/main/${repo_path}" "$tmp" && [ -s "$tmp" ]; then
+        chmod 0644 "$tmp" 2>/dev/null
+        mv "$tmp" "$dest"
+        printf "%s\n" "$want" > "$src_file"
+    else
+        rm -f "$tmp"
+    fi
+}
+
+# refresh_doc_cache downloads, in the background, the guides of the built-in
+# tools the .deb did not install and of every installed store script, so the
+# dashboard can show them offline.
+refresh_doc_cache() {
+    [ "$SKIP_UPDATE_CHECK" -eq 1 ] && return 0
+    command -v curl >/dev/null 2>&1 || command -v wget >/dev/null 2>&1 || return 0
+    (
+        trap - EXIT INT TERM
+        mkdir -p "$DOC_CACHE_DIR" || exit 0
+        local reg_json local_json name prefix readme job
+        local -a jobs=()
+        local -A queued=()
+        for name in $BUILTIN_DOC_NAMES; do
+            [ -f "$DOC_DIR/$name.md" ] && continue
+            jobs+=("$name|docs/$name.md")
+        done
+        # The live store.json first, then the installed one, so a guide is
+        # found even when only one of them names it.
+        reg_json=$(doc_http_get "https://raw.githubusercontent.com/${GITHUB_REPO}/main/store.json")
+        local_json=$(read_local_registry)
+        while IFS='|' read -r name prefix readme; do
+            if [ -z "$name" ] || [ -z "$readme" ] || [ -n "${queued[$name]:-}" ]; then
+                continue
+            fi
+            # Only store scripts that are installed.
+            grep -q -E "^${name}=" "$STORE_DIR/.versions" 2>/dev/null || continue
+            queued[$name]=1
+            jobs+=("$name|$readme")
+        done < <(get_store_doc_entries "$reg_json"; get_store_doc_entries "$local_json")
+        for job in "${jobs[@]}"; do
+            IFS='|' read -r name readme <<< "$job"
+            fetch_doc_to_cache "$name" "$readme"
+        done
+    ) >/dev/null 2>&1 &
+}
+
+# show_instructions_reader shows a script's whole instructions full-screen,
+# with scrolling.
+show_instructions_reader() {
+    local name="$1" path="$2"
+    local top=0 built_cols=0 src="" total=0
+    local -a lines=()
+
+    while true; do
+        get_term_size
+        local box_w=$((TERM_COLS - 6))
+        local margin="   "
+        if [ "$TERM_COLS" -ne "$built_cols" ]; then
+            mapfile -t lines < <(get_script_instructions "$name" "$path" $((box_w - 4)))
+            src="${lines[0]#*$'\t'}"
+            lines=("${lines[@]:1}")
+            total=${#lines[@]}
+            built_cols=$TERM_COLS
+        fi
+
+        local view=$((TERM_LINES - 7))
+        local max_top=$((total - view))
+        [ "$max_top" -lt 0 ] && max_top=0
+        [ "$top" -gt "$max_top" ] && top=$max_top
+        [ "$top" -lt 0 ] && top=0
+        local last=$((top + view))
+        [ "$last" -gt "$total" ] && last=$total
+
+        tput clear
+        draw_top_bar "Instructions  ›  $name" "$((total == 0 ? 0 : top + 1))-$last/$total"
+
+        local title="INSTRUCTIONS ($src)"
+        tput cup 3 0
+        printf "%s%s┌─ %s%s%s %s┐%s\n" "$margin" "$C_BORDER" "$C_TITLE" "$title" "$C_BORDER" "$(repeat_char "─" $((box_w - 5 - ${#title})))" "$RESET"
+        local r idx kind text
+        for ((r = 0; r < view; r++)); do
+            idx=$((top + r))
+            kind="B"
+            text=""
+            if [ "$idx" -lt "$total" ]; then
+                kind="${lines[$idx]%%$'\t'*}"
+                text="${lines[$idx]#*$'\t'}"
+            fi
+            instr_style "$kind"
+            printf "%s%s│%s %s%s%s %s│%s\n" \
+                "$margin" "$C_BORDER" "$RESET" \
+                "$INSTR_STYLE" "$(fit_text "$text" $((box_w - 4)))" "$RESET" \
+                "$C_BORDER" "$RESET"
+        done
+        printf "%s%s└%s┘%s\n" "$margin" "$C_BORDER" "$(repeat_char "─" $((box_w - 2)))" "$RESET"
+
+        draw_bottom_bar "[↑/↓ or j/k] Scroll   [Space/PgDn] Page Down   [B/PgUp] Page Up   [g/G] Top/End   [Esc / Q] Back"
+
+        local key key2 key3
+        IFS= read -rsn1 key
+        if [[ $key == $'\x1b' ]]; then
+            read -rsn2 -t 0.05 key2
+            case "$key2" in
+                "[A") ((top--)) ;;
+                "[B") ((top++)) ;;
+                "[H") top=0 ;;
+                "[F") top=$max_top ;;
+                "[5"|"[6"|"[1"|"[4")
+                    read -rsn1 -t 0.05 key3
+                    case "$key2" in
+                        "[5") top=$((top - view)) ;;
+                        "[6") top=$((top + view)) ;;
+                        "[1") top=0 ;;
+                        "[4") top=$max_top ;;
+                    esac
+                    ;;
+                "") return ;;
+            esac
+        elif [[ $key == "k" || $key == "K" ]]; then
+            ((top--))
+        elif [[ $key == "j" || $key == "J" ]]; then
+            ((top++))
+        elif [[ $key == " " ]]; then
+            top=$((top + view))
+        elif [[ $key == "b" || $key == "B" ]]; then
+            top=$((top - view))
+        elif [[ $key == "g" ]]; then
+            top=0
+        elif [[ $key == "G" ]]; then
+            top=$max_top
+        elif [[ $key == "q" || $key == "Q" || $key == "" ]]; then
+            return
+        fi
+    done
+}
+
 exec_managed_script() {
     local full_path="$1"
     shift
@@ -229,6 +664,8 @@ exec_managed_script() {
         check_store_updates "$(basename "$full_path")"
     fi
     MANAGE_SCRIPTS_ACTIVE=1 "$full_path" "$@"
+    # The store may have installed or updated a script: fetch its guide.
+    [ "$(basename "$full_path")" = "store" ] && refresh_doc_cache
     echo -e "\n${C_MUTED}Execution finished. Press Enter to return...${RESET}"
     read -r
     enter_tui
@@ -670,28 +1107,39 @@ manage_individual_script() {
                 fi
             done
 
-            # Code Preview in remaining vertical space
+            # Instructions (README or script header) in remaining vertical space
             local cur_row=$((14 + 6))
             local avail_rows=$((TERM_LINES - cur_row - 3))
             if [ "$avail_rows" -ge 4 ] && [ -f "$full_path" ]; then
                 tput cup "$cur_row" 0
-                printf "%s%s┌─ %sSOURCE PREVIEW%s %s┐%s\n" "$margin" "$C_BORDER_DIM" "$C_MUTED" "$C_BORDER_DIM" "$(repeat_char "─" $((box_w - 19)))" "$RESET"
-                local line_num=0
+                local -a instr_lines=()
+                mapfile -t instr_lines < <(get_script_instructions "$script_name" "$full_path" $((box_w - 4)))
+                local instr_title="INSTRUCTIONS (${instr_lines[0]#*$'\t'})"
+                printf "%s%s┌─ %s%s%s %s┐%s\n" "$margin" "$C_BORDER_DIM" "$C_MUTED" "$instr_title" "$C_BORDER_DIM" "$(repeat_char "─" $((box_w - 5 - ${#instr_title})))" "$RESET"
                 local max_preview=$((avail_rows - 2))
-                while IFS= read -r src_line; do
-                    ((line_num++))
-                    [ "$line_num" -gt "$max_preview" ] && break
-                    local clean_line="${src_line//$'\t'/    }"
-                    printf "%s%s│%s %s%3d%s %s%s %s│%s\n" \
+                local instr_total=$((${#instr_lines[@]} - 1))
+                local li instr_kind instr_text
+                for ((li = 1; li <= max_preview; li++)); do
+                    instr_kind="B"
+                    instr_text=""
+                    if [ "$li" -le "$instr_total" ]; then
+                        instr_kind="${instr_lines[$li]%%$'\t'*}"
+                        instr_text="${instr_lines[$li]#*$'\t'}"
+                    fi
+                    if [ "$li" -eq "$max_preview" ] && [ "$instr_total" -gt "$max_preview" ]; then
+                        instr_kind="Q"
+                        instr_text="... [I] Read all $instr_total lines"
+                    fi
+                    instr_style "$instr_kind"
+                    printf "%s%s│%s %s%s%s %s│%s\n" \
                         "$margin" "$C_BORDER_DIM" "$RESET" \
-                        "$C_MUTED" "$line_num" "$RESET" \
-                        "$C_TEXT" "$(fit_text "$clean_line" $((inner_w - 5)))" \
+                        "$INSTR_STYLE" "$(fit_text "$instr_text" $((box_w - 4)))" "$RESET" \
                         "$C_BORDER_DIM" "$RESET"
-                done < "$full_path"
+                done
                 printf "%s%s└%s┘%s\n" "$margin" "$C_BORDER_DIM" "$(repeat_char "─" $((box_w - 2)))" "$RESET"
             fi
 
-            draw_bottom_bar "[↑/↓ or j/k] Navigate   [Enter] Execute Action   [Esc / Q] Back"
+            draw_bottom_bar "[↑/↓ or j/k] Navigate   [Enter] Execute Action   [I] Instructions   [Esc / Q] Back"
 
             read -rsn1 key
             if [[ $key == $'\x1b' ]]; then
@@ -711,6 +1159,8 @@ manage_individual_script() {
             elif [[ $key == "j" || $key == "J" ]]; then
                 ((sub_selected++))
                 [ "$sub_selected" -gt 3 ] && sub_selected=0
+            elif [[ $key == "i" || $key == "I" ]]; then
+                show_instructions_reader "$script_name" "$full_path"
             elif [[ $key == "q" || $key == "Q" ]]; then
                 return
             elif [[ $key == "" ]]; then
@@ -924,24 +1374,33 @@ draw_dashboard() {
                 tput cup "$ir" "$ic"
                 printf "%s%s%s" "$C_BORDER_DIM" "$(repeat_char "─" "$iw")" "$RESET"
                 ((ir++))
+                local -a sel_instr=()
+                mapfile -t sel_instr < <(get_script_instructions "$sel_name" "$sel_path" "$iw")
                 tput cup "$ir" "$ic"
-                printf "%s%s%s" "$C_SUBTITLE" "Source Preview:" "$RESET"
+                printf "%s%s%s" "$C_SUBTITLE" "Instructions (${sel_instr[0]#*$'\t'}):" "$RESET"
                 ((ir++))
 
-                local pnum=0
-                while IFS= read -r sline; do
-                    [ "$ir" -ge $((body_top + body_height - 1)) ] && break
-                    ((pnum++))
-                    local clean="${sline//$'\t'/  }"
+                local last_row=$((body_top + body_height - 2))
+                local sel_total=$((${#sel_instr[@]} - 1))
+                local pi s_kind s_text
+                for ((pi = 1; pi <= sel_total; pi++)); do
+                    [ "$ir" -gt "$last_row" ] && break
+                    s_kind="${sel_instr[$pi]%%$'\t'*}"
+                    s_text="${sel_instr[$pi]#*$'\t'}"
+                    if [ "$ir" -eq "$last_row" ] && [ "$pi" -lt "$sel_total" ]; then
+                        s_kind="Q"
+                        s_text="... [I] Read all $sel_total lines"
+                    fi
+                    instr_style "$s_kind"
                     tput cup "$ir" "$ic"
-                    printf "%s%2d │ %s%s%s" "$C_MUTED" "$pnum" "$C_TEXT" "$(fit_text "$clean" $((iw - 5)))" "$RESET"
+                    printf "%s%s%s" "$INSTR_STYLE" "$(fit_text "$s_text" "$iw")" "$RESET"
                     ((ir++))
-                done < "$sel_path"
+                done
             fi
         fi
     fi
 
-    draw_bottom_bar "[↑/↓ or j/k] Move   [Enter] Manage   [R] Run/Publish   [E] Edit   [N] New   [Q] Quit"
+    draw_bottom_bar "[↑/↓ or j/k] Move   [Enter] Manage   [I] Read   [R] Run/Publish   [E] Edit   [N] New   [Q] Quit"
 }
 
 # ==============================================================================
@@ -1233,6 +1692,7 @@ check_store_updates() {
 
 check_for_updates "$@"
 check_store_updates
+refresh_doc_cache
 enter_tui
 
 while true; do
@@ -1284,6 +1744,14 @@ while true; do
                 read -r
                 enter_tui
                 break
+            fi
+        elif [[ $key == "i" || $key == "I" ]]; then
+            if [ "$selected" -lt "$live_count" ]; then
+                local_live=$(resolve_live_path "${live_list[$selected]}")
+                show_instructions_reader "${live_list[$selected]}" "$local_live"
+            elif [ "$selected" -lt "$total_scripts" ]; then
+                local_draft="${draft_list[$((selected - live_count))]}"
+                show_instructions_reader "$local_draft" "$DRAFT_DIR/$local_draft"
             fi
         elif [[ $key == "e" || $key == "E" ]]; then
             if [ "$selected" -lt "$live_count" ]; then

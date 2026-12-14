@@ -4,7 +4,8 @@
       "name": "ssh-vault",
       "description": "Secure SSH + Postgres dashboard with a passphrase lock, three-hole Door sessions, file transfers, remote control and Vault 512 file sealing.",
       "tag_prefix": "ssh-vault-v",
-      "binary_asset": "ssh-vault-{machine}"
+      "binary_asset": "ssh-vault-{machine}",
+      "readme": "ssh-vault-go/README.md"
     }
   ]
 }

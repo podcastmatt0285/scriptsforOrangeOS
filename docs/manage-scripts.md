@@ -26,8 +26,22 @@ Add these comment headers near the top of any executable script so `manage-scrip
 ```
 
 - `CUSTOM_SCRIPT`: required discovery marker.
-- `# DESC:`: description shown in the dashboard preview and control panel.
+- `# DESC:`: description shown in the dashboard inspector and control panel, and the start of the instructions when the script has no README.
 - `# ARGS:`: space-separated optional flags offered in the run-options screen. `manage-scripts` launches scripts with `--run` followed by any selected flags.
+
+## Instructions Pane
+
+The dashboard's inspector and each script's control panel show the script's **instructions**, not its source code. `manage-scripts` takes them from the first of these that exists:
+
+1. `<name>.md` beside the script, such as `~/.local/bin/backup-notes.md` (your own notes for your own scripts)
+2. The script's guide in a cloned copy of this repository: `docs/<name>.md` for a built-in tool, or the `readme` path its `store.json` entry names (for example `ssh-vault-go/README.md`)
+3. The guide the `.deb` installs in `/usr/share/doc/scriptsfororangeos/<name>.md`
+4. The guide downloaded into `~/.cache/manage-scripts/docs/` (used on Termux, where the `.deb` docs are not copied, and for store scripts)
+5. The script's own header: its `# DESC:` description, its `# ARGS:` flags, its `Usage:` line and the comment block at its top
+
+On startup (and after the store closes), `manage-scripts` refreshes that download cache in the background from the repository's `main` branch, at most once a day per guide. `--no-update-check` skips it. Markdown is shown as plain, wrapped text: headings, lists, quotes, code blocks and tables keep their shape, and links show their text.
+
+Press **I** on the dashboard or in a control panel to read the whole guide full-screen. Scroll with **Up/Down** or **J/K**, page with **Space**/**PgDn** and **B**/**PgUp**, jump with **g**/**G**, and go back with **Q**, **Esc** or **Enter**.
 
 ## Keyboard Shortcuts
 
@@ -36,6 +50,7 @@ Add these comment headers near the top of any executable script so `manage-scrip
 - **R** — run a live script or publish a selected draft
 - **E** — edit a custom script (or copy a packaged script to `~/.local/bin` to customize)
 - **N** — launch the new blueprint wizard
+- **I** — read the selected script's instructions full-screen
 - **Space** — toggle flags in the run-options screen
 - **Q** or **Esc** — quit or go back
 
@@ -45,7 +60,7 @@ Add these comment headers near the top of any executable script so `manage-scrip
 manage-scripts [--no-update-check] [--version] [--help]
 ```
 
-- `--no-update-check` — skip the startup GitHub Releases check
+- `--no-update-check` — skip the startup GitHub Releases check, the store update check and the instructions download
 - `--version`, `-v` — print the installed version and exit
 - `--help`, `-h` — show usage and exit
 
