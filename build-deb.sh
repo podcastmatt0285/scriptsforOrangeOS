@@ -24,6 +24,7 @@ install -m 0644 "$ROOT_DIR/store.json" "$BUILD_DIR/usr/lib/$APP_NAME/store.json"
 install -m 0644 "$ROOT_DIR/README.md" "$BUILD_DIR/usr/share/doc/$APP_NAME/README.md"
 install -m 0644 "$ROOT_DIR/docs/manage-scripts.md" "$BUILD_DIR/usr/share/doc/$APP_NAME/manage-scripts.md"
 install -m 0644 "$ROOT_DIR/docs/cleanup.md" "$BUILD_DIR/usr/share/doc/$APP_NAME/cleanup.md"
+install -m 0644 "$ROOT_DIR/docs/store.md" "$BUILD_DIR/usr/share/doc/$APP_NAME/store.md"
 
 INSTALLED_SIZE=$(du -sk "$BUILD_DIR/usr" | cut -f1)
 

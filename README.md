@@ -12,6 +12,7 @@
 | --- | --- | --- |
 | [`manage-scripts`](./manage-scripts) | Interactive terminal dashboard for finding, running, editing, and publishing custom scripts; includes a blueprint wizard ([detailed guide](./docs/manage-scripts.md)) | Building and organizing a personal collection of command-line utilities |
 | [`cleanup`](./cleanup) | Guided five-step maintenance sequence with a preview mode ([detailed guide](./docs/cleanup.md)) | Clearing selected caches and unused packages, reviewing updates, and checking disk and memory status |
+| [`store`](./store) | Catalog for installing, updating and removing extra scripts published as GitHub Releases, opened from `manage-scripts` ([detailed guide](./docs/store.md)) | Getting add-ons like `ssh-vault` and keeping them up to date |
 | [`ssh-vault`](./ssh-vault-go) | Passphrase-locked dashboard for SSH, Postgres and sealed `.v512` files, with three-hole Door sessions for transfers and remote control between your own devices ([detailed guide](./ssh-vault-go/README.md)) | Moving files and working between your own devices on the same network |
 
 `manage-scripts` and `cleanup` are Bash scripts with colorful terminal interfaces. You can install them system-wide from a `.deb` package (which installs to `/usr/bin`) or run them directly from a cloned repository. `ssh-vault` is a Go program installed from the OrangeOS store inside `manage-scripts`; its guide covers installing it.
