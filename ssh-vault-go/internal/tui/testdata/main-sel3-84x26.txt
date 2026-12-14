@@ -18,7 +18,7 @@
 │                                       │  │                                       │
 │ • Traffic, Ports, Postgres & CPU      │  │ • Theme: orangeos | Glyphs: nerd      │
 │ • Re-seal .v512 / New Ed25519         │  │ • User: matt | DB: postgres           │
-│ • Close / Ban / Block / Report        │  │ • Lock: 15 min | Gate: OFF | v0.6.0   │
+│ • Close / Ban / Block / Report        │  │ • Lock: 15 min | Gate: OFF | v0.7.0   │
 │                                       │  │                                       │
 ╰───────────────────────────────────────╯  ╰───────────────────────────────────────╯
  Tip: First time: press p, then c. Press ? to learn more.

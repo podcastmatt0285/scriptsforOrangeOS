@@ -650,6 +650,13 @@ func (h *Host) serve(conn *quic.Conn) {
 	h.event("SESSION", fmt.Sprintf("%s joined the %s session from %s", p.name, strings.ToLower(modeLabel(h.cfg.Mode)), conn.RemoteAddr()))
 	go func() {
 		<-t.Done()
+		if h.ctx.Err() == nil { // the whole session closing says so itself
+			msg := p.name + " left the session"
+			if r := t.EndReason(); r != "" {
+				msg += ": " + r
+			}
+			h.event("SESSION", msg)
+		}
 		h.forget(addr, conn, "")
 	}()
 }

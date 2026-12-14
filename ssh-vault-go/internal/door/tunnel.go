@@ -168,6 +168,13 @@ func (t *Tunnel) Err() error {
 	return t.closeErr
 }
 
+// EndReason is why the tunnel ended, or "" while it is still open.
+func (t *Tunnel) EndReason() string {
+	t.errMu.Lock()
+	defer t.errMu.Unlock()
+	return t.endReason
+}
+
 // Close ends the session on both sides and wipes every key.
 func (t *Tunnel) Close(reason string) {
 	_ = t.write(kClose, 0, []byte(reason))

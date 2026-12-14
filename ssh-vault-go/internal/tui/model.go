@@ -296,7 +296,13 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.scr == scrAuth {
 			return m, tick()
 		}
-		if lim := m.idleLimit(); lim > 0 && !m.inConsole && time.Since(m.lastKey) >= lim {
+		// A host's use of this device (Door 3) counts as use, so the
+		// idle lock waits while the person lets it work here.
+		last := m.lastKey
+		if u := m.env.ControlLastUse(); u.After(last) {
+			last = u
+		}
+		if lim := m.idleLimit(); lim > 0 && !m.inConsole && time.Since(last) >= lim {
 			m.lock(fmt.Sprintf("Locked after %d idle minutes", m.env.S.IdleLockMinutes))
 			return m, tick()
 		}
@@ -391,6 +397,10 @@ func (m *Model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	// A question from the door (let X in, allow this upload) takes y or n
 	// first, whatever screen is up.
 	if m.questionKey(name) {
+		return m, nil
+	}
+	// ! ends a host's control of this device at once, on any screen.
+	if m.controlKey(name) {
 		return m, nil
 	}
 	// The bash STATUS_MSG was shown once and then cleared.
@@ -754,6 +764,7 @@ func (m *Model) Frame(cols, lines int) *canvas.Canvas {
 		m.renderSession(c)
 	}
 	if m.scr != scrAuth {
+		m.drawControlBar(c)
 		m.drawQuestion(c)
 	}
 	return c
