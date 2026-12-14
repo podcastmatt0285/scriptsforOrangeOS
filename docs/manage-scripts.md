@@ -4,7 +4,7 @@ Full-screen interactive terminal dashboard for discovering, running, editing, an
 
 ## Startup Splash (Mycelium Court)
 
-When `manage-scripts` starts in a terminal, it plays a 3.5 second animation while it checks for updates in the background: a basketball drops onto the baseline, roots grow out of the impact into the half-court lines, the intersections glow, and the Locker Room name appears. Press any key to skip it.
+When `manage-scripts` starts in a terminal, it plays a 10 second animation while it checks for updates in the background: a basketball drops onto the baseline with a splash, glowing roots spread out beneath it and turn into the half-court lines as the court tilts into view, the lines light up while sparks drift upward, mushrooms and sprouts grow along the baseline and the arc, and the Locker Room name appears. Press any key to skip it.
 
 - Terminals narrower than 36 columns or shorter than 16 rows, and the Linux text console, get a still title card instead.
 - Truecolor is used when `COLORTERM` says so or on Termux; other terminals get a warm 256-colour palette.
