@@ -4,7 +4,26 @@ The Go rewrite of `ssh-vault`, built in phases from the design doc. This
 folder does not replace the bash `ssh-vault` yet: the store still ships the
 bash script until the last phase.
 
-## Phase 3: the three-hole door (this version)
+## Phase 4: sealed links between clients (this version)
+
+Two clients in the same session can send each other files over a sealed
+link (`l` on the Doors screen). The host carries the link but can't read it.
+
+- The host's person is asked once whether to carry the link, and sees only
+  how many bytes pass.
+- The two clients run their own key exchange (X25519 and ML-KEM-768) through
+  the host. Each side also adds a fresh link seed (hole 1 for the link). The
+  host's seed (hole 2) is left out, so the host holds no part of the keys.
+- Both screens show five safety words. Compare them by voice or another
+  app, not through the host. No file moves until both people say they match.
+  If the host tried to sit in the middle, the words differ.
+- Files then go over the link (`s`, the "sealed link" choice) with the same
+  per-packet keys and key changes as the main door. Each file is still asked
+  about on both clients.
+- `u` closes a link and wipes its keys. A link also ends when either client
+  leaves, the session closes, or the app locks.
+
+## Phase 3: the three-hole door
 
 Press `d` on the dashboard for **Doors**: two devices on the same network
 link through the three-hole door, with no root and nothing kept after.
@@ -26,8 +45,7 @@ link through the three-hole door, with no root and nothing kept after.
   Postgres (`g`) and push its key (`p`). Those use OpenSSH, inside the door,
   to the host's own sshd on 127.0.0.1 (port 22, or 8022 in Termux).
 - A host needs its Postgres URI set in Settings. Nobody can control a host.
-  Client-to-client transfers (phase 4) and remote control of a client that
-  agrees (phase 5, Door 3) come next.
+  Remote control of a client that agrees (phase 5, Door 3) comes next.
 
 ## Phase 2: Door 1
 

@@ -184,3 +184,83 @@ func TestDoorQuestionOnOtherScreens(t *testing.T) {
 		t.Fatal("keys don't reach the screen after the answer")
 	}
 }
+
+// A sealed link between two clients as the screens show it: the host is
+// asked to carry it, each client sees the safety words and confirms with y.
+func TestDoorsScreenSealedLink(t *testing.T) {
+	hm := fixedModel(t)
+	h := hm.env
+	h.DoorStore = &memHoles{}
+	pc, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.S.GatePort = pc.LocalAddr().(*net.UDPAddr).Port
+	pc.Close()
+	if err := h.OpenHostSession(door.ModeTransfer); err != nil {
+		t.Fatal(err)
+	}
+	defer h.CloseSession("test over")
+	hm.scr = scrSession
+
+	join := func(name string) *Model {
+		code, _, err := h.AddSessionClient(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cm := fixedModel(t)
+		cm.env.S.Device = name
+		run, err := cm.env.StartJoin("127.0.0.1:"+strconv.Itoa(h.S.GatePort), code)
+		if err != nil {
+			t.Fatal(err)
+		}
+		go run()
+		t.Cleanup(func() { cm.env.CloseSession("test over") })
+		eventually(t, name+"'s question", func() bool { return h.Door.Pending() != nil })
+		screenHas(t, hm, "Let "+name+" in?")
+		press(hm, "y")
+		eventually(t, name+" in", func() bool { return cm.env.Door.View().Client != nil })
+		cm.scr = scrSession
+		return cm
+	}
+	phone := join("phone")
+	laptop := join("laptop")
+
+	run, err := phone.env.LinkPeer("laptop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go run()
+	eventually(t, "the carry question", func() bool { return h.Door.Pending() != nil })
+	screenHas(t, hm, "Carry a sealed link?", "phone wants a sealed link to laptop", "can't read it")
+	press(hm, "y")
+
+	var words string
+	eventually(t, "the words", func() bool {
+		l := phone.env.Door.View().Links
+		if len(l) == 1 && l[0].Words != "" && phone.env.Door.Pending() != nil && laptop.env.Door.Pending() != nil {
+			words = l[0].Words
+			return true
+		}
+		return false
+	})
+	screenHas(t, phone, "Do the safety words match?", words, "not through the host")
+	press(phone, "y")
+	eventually(t, "phone's screen", func() bool {
+		return strings.Contains(phone.Frame(84, 26).Plain(), "waits for laptop's yes")
+	})
+	screenHas(t, laptop, "Do the safety words match?", words)
+	press(laptop, "y")
+	eventually(t, "both ready", func() bool {
+		return strings.Contains(phone.Frame(84, 26).Plain(), "⇄ laptop") &&
+			strings.Contains(phone.Frame(84, 26).Plain(), "ready ↑") &&
+			strings.Contains(laptop.Frame(84, 26).Plain(), "ready ↑")
+	})
+	screenHas(t, hm, "Sealed links you carry", "phone ⇄ laptop")
+	screenHas(t, phone, "l  Link", "l/u link")
+	// The smallest frame still shows every key.
+	screenHas(t, phone)
+	if got := phone.Frame(60, 24).Plain(); !strings.Contains(got, "b  Back") {
+		t.Fatalf("narrow key bar is cut:\n%s", got)
+	}
+}

@@ -127,8 +127,12 @@ type Tunnel struct {
 	once     sync.Once
 	errMu    sync.Mutex
 	closeErr error
-	// OnClose runs once when the tunnel ends, with the reason.
-	OnClose func(reason string)
+	// onClose runs once when the tunnel ends, with the reason; see
+	// SetOnClose. ended and endReason are set once it has ended. All
+	// three are guarded by errMu.
+	onClose   func(reason string)
+	ended     bool
+	endReason string
 }
 
 func newTunnel(role int, rw io.ReadWriter, closer func(string), holes HoleSource, initial []byte,
@@ -172,8 +176,14 @@ func (t *Tunnel) Close(reason string) {
 
 func (t *Tunnel) shutdown(err error, reason string) {
 	t.once.Do(func() {
+		if reason == "" && err != nil {
+			reason = err.Error()
+		}
 		t.errMu.Lock()
 		t.closeErr = err
+		t.ended, t.endReason = true, reason
+		onClose := t.onClose
+		t.onClose = nil
 		t.errMu.Unlock()
 		close(t.done)
 		t.cmu.Lock()
@@ -195,13 +205,24 @@ func (t *Tunnel) shutdown(err error, reason string) {
 		}
 		t.rkX, t.rkKEM, t.rkClientIn = nil, nil, nil
 		t.rkmu.Unlock()
-		if t.OnClose != nil {
-			if reason == "" && err != nil {
-				reason = err.Error()
-			}
-			t.OnClose(reason)
+		if onClose != nil {
+			onClose(reason)
 		}
 	})
+}
+
+// SetOnClose sets what runs once the tunnel ends, with the reason. If it
+// has ended already, f runs now.
+func (t *Tunnel) SetOnClose(f func(reason string)) {
+	t.errMu.Lock()
+	if !t.ended {
+		t.onClose = f
+		t.errMu.Unlock()
+		return
+	}
+	reason := t.endReason
+	t.errMu.Unlock()
+	f(reason)
 }
 
 func (t *Tunnel) fail(err error) { t.shutdown(err, err.Error()) }

@@ -115,10 +115,19 @@ func showHelp(c *Console, topic, downloads string) {
 			"     When the client pairs, you see three check words.",
 			"     Press y only if the client's screen shows the same.",
 			"  s  send a file or folder to a client",
-			"  d  drop a client, x close the session for everyone")
+			"  d  drop a client, x close the session for everyone",
+			"  When one client asks for a sealed link to another, you're",
+			"  asked whether to carry it. You can't read what passes;",
+			"  you see only how much. Dropping either client ends it.")
 		acc("On a client:")
 		p("  j  join: type the host's address:port and paste the code",
-			"  s  send a file or folder to the host",
+			"  s  send a file or folder to the host, or to another",
+			"     client over a sealed link",
+			"  l  open a sealed link to another client in the session.",
+			"     You both see five safety words. Compare them by voice",
+			"     or another app, not through the host, and press y",
+			"     only if all five match. No file moves until both of",
+			"     you did. u closes a link.",
 			"  h  the host's command line, g its Postgres, p push your",
 			"     key. These use OpenSSH, inside the door.",
 			"  x  leave the session")
