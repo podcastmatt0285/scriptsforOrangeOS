@@ -68,13 +68,15 @@ jobs:
               if not version:
                   sys.exit(f"Tag {tag_name!r} is missing a version suffix")
 
-          asset_name = entry.get("asset_name", "")
-          if not re.fullmatch(r"[A-Za-z0-9._-]+", asset_name) or not os.path.isfile(asset_name):
-              sys.exit(f"Asset file {asset_name!r} not found in repository root")
-
           # Scripts that ship a compiled program name one asset per machine
-          # type, e.g. "ssh-vault-{machine}", built from "<name>-go/".
+          # type, e.g. "ssh-vault-{machine}", built from "<name>-go/", and
+          # need no asset_name. Every other script names its file in
+          # asset_name.
+          asset_name = entry.get("asset_name", "")
           binary_asset = entry.get("binary_asset", "")
+          if asset_name or not binary_asset:
+              if not re.fullmatch(r"[A-Za-z0-9._-]+", asset_name) or not os.path.isfile(asset_name):
+                  sys.exit(f"Asset file {asset_name!r} not found in repository root")
           if binary_asset:
               if binary_asset.count("{machine}") != 1 or not re.fullmatch(r"[A-Za-z0-9._-]+", binary_asset.replace("{machine}", "x")):
                   sys.exit(f"Invalid binary_asset {binary_asset!r}")
@@ -116,13 +118,28 @@ jobs:
             go vet ./...
             go test ./...
             mkdir -p "$GITHUB_WORKSPACE/dist"
-            for target in linux/amd64 linux/arm64 android/arm64; do
-              machine="${target%/*}-${target#*/}"
+            # GOOS/GOARCH:machine name used in the asset
+            for build in android/arm64:termux-arm64 linux/amd64:linux-x86_64 linux/arm64:linux-arm64; do
+              target="${build%%:*}"
+              machine="${build#*:}"
               out="$GITHUB_WORKSPACE/dist/${BINARY//\{machine\}/$machine}"
               CGO_ENABLED=0 GOOS="${target%/*}" GOARCH="${target#*/}" \
                 go build -trimpath -ldflags "-s -w" -o "$out" ./cmd/$NAME
-              files="$files"$'\n'"$out"
+              # manage-scripts lists the program by the lines it carries.
+              if ! grep -aq "^# CUSTOM_SCRIPT$" "$out"; then
+                echo "$out is missing its manage-scripts lines." >&2
+                exit 1
+              fi
+              if [ -n "$files" ]; then
+                files="$files"$'\n'"$out"
+              else
+                files="$out"
+              fi
             done
+          fi
+          if [ -z "$files" ]; then
+            echo "Nothing to release." >&2
+            exit 1
           fi
           {
             echo "files<<EOF_FILES"

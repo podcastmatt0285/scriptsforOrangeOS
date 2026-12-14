@@ -32,6 +32,10 @@ func run(args []string) int {
 	if len(args) > 0 && args[0] == "v512" {
 		return v512Command(args[1:])
 	}
+	if len(args) == 1 && args[0] == "--manifest" {
+		fmt.Print(manageScriptsLines)
+		return 0
+	}
 	if os.Getenv("MANAGE_SCRIPTS_ACTIVE") != "1" {
 		fmt.Fprintln(os.Stderr, "Error: ssh-vault must be launched through manage-scripts.")
 		return 1

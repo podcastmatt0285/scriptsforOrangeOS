@@ -177,8 +177,11 @@ remove_installed_version() {
     mv "$tmp" "$VERSIONS_FILE"
 }
 
+# The machine types scripts with a compiled program are built for.
+MACHINE_TYPES="termux-arm64 linux-x86_64 linux-arm64"
+
 # machine_type prints this machine's build name for scripts that ship a
-# compiled program (linux-amd64, linux-arm64 or android-arm64), or nothing
+# compiled program (termux-arm64, linux-x86_64 or linux-arm64), or nothing
 # when there is no build for it.
 machine_type() {
     local os arch
@@ -187,16 +190,16 @@ machine_type() {
         *) return 0 ;;
     esac
     if [ -n "${TERMUX_VERSION:-}" ] || [ "$(uname -o 2>/dev/null)" = "Android" ] || [[ "${PREFIX:-}" == *com.termux* ]]; then
-        os="android"
+        os="termux"
     else
         os="linux"
     fi
     case "$(uname -m 2>/dev/null)" in
-        x86_64|amd64) arch="amd64" ;;
+        x86_64|amd64) arch="x86_64" ;;
         aarch64|arm64|armv8*) arch="arm64" ;;
         *) return 0 ;;
     esac
-    [ "$os" = "android" ] && [ "$arch" != "arm64" ] && return 0
+    [ "$os" = "termux" ] && [ "$arch" != "arm64" ] && return 0
     printf "%s-%s" "$os" "$arch"
 }
 
@@ -316,9 +319,20 @@ get_latest_release() {
 
 install_or_update_script() {
     local name="$1" tag_prefix="$2" asset_name="$3" releases_json="${4:-}" binary_pattern="${5:-}"
-    local release_info latest_ver dl_url tmp_file bin_name bin_info bin_url bin_tmp
+    local release_info latest_ver dl_url tmp_file
 
     [[ "$name" =~ ^[A-Za-z0-9._-]+$ ]] || { STATUS_MSG="${C_ERR}✗ Invalid script name: ${name}${RESET}"; return 1; }
+
+    # A script that ships a compiled program has one asset per machine type;
+    # this machine's build is installed as the script itself.
+    if [ -n "$binary_pattern" ]; then
+        asset_name=$(binary_name "$binary_pattern")
+        if [ -z "$asset_name" ]; then
+            STATUS_MSG="${C_ERR}✗ ${name} has no build for this machine ($(uname -s 2>/dev/null) $(uname -m 2>/dev/null)).${RESET}"
+            return 1
+        fi
+        [[ "$asset_name" =~ ^[A-Za-z0-9._-]+$ ]] || { STATUS_MSG="${C_ERR}✗ Invalid build name: ${asset_name}${RESET}"; return 1; }
+    fi
 
     release_info=$(get_latest_release "$tag_prefix" "$asset_name" "$releases_json")
     if [ -z "$release_info" ]; then
@@ -329,24 +343,6 @@ install_or_update_script() {
     latest_ver="${release_info%%|*}"
     dl_url="${release_info#*|}"
 
-    # A script that ships a compiled program has one asset per machine
-    # type in the same release. Older releases without one install as before.
-    bin_url=""
-    if [ -n "$binary_pattern" ]; then
-        bin_name=$(binary_name "$binary_pattern")
-        if [ -z "$bin_name" ]; then
-            STATUS_MSG="${C_ERR}✗ ${name} has no build for this machine ($(uname -s 2>/dev/null) $(uname -m 2>/dev/null)).${RESET}"
-            return 1
-        fi
-        [[ "$bin_name" =~ ^[A-Za-z0-9._-]+$ ]] || { STATUS_MSG="${C_ERR}✗ Invalid binary name: ${bin_name}${RESET}"; return 1; }
-        [ -z "$releases_json" ] && releases_json=$(http_get "https://api.github.com/repos/${GITHUB_REPO}/releases?per_page=100")
-        bin_info=$(get_latest_release "${tag_prefix}${latest_ver}" "$bin_name" "$releases_json")
-        # Only the exact same release counts, not a newer tag that starts the same way.
-        if [ -n "$bin_info" ] && [ -z "${bin_info%%|*}" ]; then
-            bin_url="${bin_info#*|}"
-        fi
-    fi
-
     tmp_file=$(mktemp)
     if ! http_download "$dl_url" "$tmp_file" || [ ! -s "$tmp_file" ]; then
         rm -f "$tmp_file"
@@ -354,35 +350,34 @@ install_or_update_script() {
         return 1
     fi
 
-    if [ -n "$bin_url" ]; then
-        mkdir -p "$STORE_DIR/.bin"
-        bin_tmp=$(mktemp "$STORE_DIR/.bin/.download.XXXXXX")
-        if ! http_download "$bin_url" "$bin_tmp" || [ ! -s "$bin_tmp" ]; then
-            rm -f "$tmp_file" "$bin_tmp"
-            STATUS_MSG="${C_ERR}✗ Download failed for ${name} (${bin_name}).${RESET}"
-            return 1
-        fi
-        chmod 755 "$bin_tmp"
-        mv "$bin_tmp" "$STORE_DIR/.bin/$bin_name"
-    fi
-
     chmod +x "$tmp_file"
     mv "$tmp_file" "$STORE_DIR/$name"
+    [ -n "$binary_pattern" ] && remove_old_programs "$binary_pattern"
     set_installed_version "$name" "$latest_ver"
     STATUS_MSG="${C_OK}✓ Installed ${C_WHITE}${name}${C_OK} v${latest_ver}!${RESET}"
 }
 
-# remove_script_files deletes an installed script and any compiled program
-# it shipped for any machine type.
-remove_script_files() {
-    local name="$1" binary_pattern="${2:-}" m f
-    [[ "$name" =~ ^[A-Za-z0-9._-]+$ ]] || return 1
-    rm -f "$STORE_DIR/$name"
-    [ -z "$binary_pattern" ] && return 0
-    for m in linux-amd64 linux-arm64 android-arm64; do
+# remove_old_programs deletes the programs that 1.0.0-era installs kept
+# beside a small launcher in .bin/, under any machine name, old or new.
+remove_old_programs() {
+    local binary_pattern="$1" m f
+    [ -d "$STORE_DIR/.bin" ] || return 0
+    for m in $MACHINE_TYPES linux-amd64 android-arm64; do
         f="${binary_pattern//\{machine\}/$m}"
         [[ "$f" =~ ^[A-Za-z0-9._-]+$ ]] && rm -f "$STORE_DIR/.bin/$f"
     done
+    rm -f "$STORE_DIR"/.bin/.download.*
+    rmdir "$STORE_DIR/.bin" 2>/dev/null || true
+    return 0
+}
+
+# remove_script_files deletes an installed script and anything an earlier
+# install of it left in .bin/.
+remove_script_files() {
+    local name="$1" binary_pattern="${2:-}"
+    [[ "$name" =~ ^[A-Za-z0-9._-]+$ ]] || return 1
+    rm -f "$STORE_DIR/$name"
+    [ -n "$binary_pattern" ] && remove_old_programs "$binary_pattern"
     return 0
 }
 
@@ -452,7 +447,11 @@ load_catalog_from_data() {
         local cur_ver release_info latest_ver
         cur_ver=$(get_installed_version "$name")
         release_info=""
-        [ -n "$RELEASES_JSON" ] && release_info=$(get_latest_release "$tag_prefix" "$asset_name" "$RELEASES_JSON")
+        # A script with a compiled program is released when this machine's
+        # build is; with no build for this machine it shows as unreleased.
+        local look_asset="$asset_name"
+        [ -n "$binary_pattern" ] && look_asset=$(binary_name "$binary_pattern")
+        [ -n "$RELEASES_JSON" ] && [ -n "$look_asset" ] && release_info=$(get_latest_release "$tag_prefix" "$look_asset" "$RELEASES_JSON")
         latest_ver="${release_info%%|*}"
 
         NAMES+=("$name")

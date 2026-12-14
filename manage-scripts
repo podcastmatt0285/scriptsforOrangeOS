@@ -162,13 +162,24 @@ is_packaged_path() {
     [[ "$path" == "$LIB_DIR/"* ]]
 }
 
+# is_compiled_program is true for a program the store installed as a build
+# (an ELF file) rather than a script.
+is_compiled_program() {
+    [ "$(head -c 4 "$1" 2>/dev/null | tail -c 3)" = "ELF" ]
+}
+
 edit_live_script() {
     local full_path="$1"
     local name
     name=$(basename "$full_path")
 
     leave_tui
-    if is_packaged_path "$full_path"; then
+    if is_compiled_program "$full_path"; then
+        echo -e "\n ${C_DRAFT}Note:${RESET} $name is a compiled program, so it has no script to edit here."
+        printf " Press Enter to return..."
+        local wait_reply
+        read -r wait_reply
+    elif is_packaged_path "$full_path"; then
         echo -e "\n ${C_DRAFT}Note:${RESET} $full_path is package-managed ($LIB_DIR) and will be overwritten on updates."
         printf " Copy to %s/%s to customize? [y/N]: " "$USER_BIN_DIR" "$name"
         local reply
@@ -196,7 +207,7 @@ get_draft_scripts() {
 get_script_description() {
     local path="$1"
     local desc
-    desc=$(grep -i "^# DESC:" "$path" 2>/dev/null | head -n 1 | sed 's/^# DESC:[[:space:]]*//I')
+    desc=$(grep -a -i "^# DESC:" "$path" 2>/dev/null | head -n 1 | sed 's/^# DESC:[[:space:]]*//I')
     if [ -z "$desc" ]; then
         echo "No operational summary provided for this script pipeline."
     else
@@ -206,7 +217,7 @@ get_script_description() {
 
 get_script_args() {
     local path="$1"
-    grep -i "^# ARGS:" "$path" 2>/dev/null | head -n 1 | sed 's/^# ARGS:[[:space:]]*//I'
+    grep -a -i "^# ARGS:" "$path" 2>/dev/null | head -n 1 | sed 's/^# ARGS:[[:space:]]*//I'
 }
 
 exec_managed_script() {
@@ -1014,6 +1025,29 @@ check_for_updates() {
 # ==============================================================================
 # MAIN EVENT LOOP
 # ==============================================================================
+# store_machine_type prints this machine's build name for Store scripts
+# that ship a compiled program (termux-arm64, linux-x86_64 or linux-arm64),
+# the same way the store does, or nothing when there is no build for it.
+store_machine_type() {
+    local os arch
+    case "$(uname -s 2>/dev/null)" in
+        Linux) ;;
+        *) return 0 ;;
+    esac
+    if [ -n "${TERMUX_VERSION:-}" ] || [ "$(uname -o 2>/dev/null)" = "Android" ] || [[ "${PREFIX:-}" == *com.termux* ]]; then
+        os="termux"
+    else
+        os="linux"
+    fi
+    case "$(uname -m 2>/dev/null)" in
+        x86_64|amd64) arch="x86_64" ;;
+        aarch64|arm64|armv8*) arch="arm64" ;;
+        *) return 0 ;;
+    esac
+    [ "$os" = "termux" ] && [ "$arch" != "arm64" ] && return 0
+    printf "%s-%s" "$os" "$arch"
+}
+
 check_store_updates() {
     [ "$SKIP_UPDATE_CHECK" -eq 1 ] && return 0
     local target_script="${1:-}"
@@ -1049,6 +1083,7 @@ check_store_updates() {
     [ -z "$releases_json" ] && return 0
 
     local reg_entries updates=""
+    local -A store_programs=()
     reg_entries=$(printf "%s\n" "$reg_json" | awk '
     BEGIN { in_str=0; esc=0; key=""; val=""; got_key=0; depth=0 }
     {
@@ -1064,6 +1099,7 @@ check_store_updates() {
                         if (key == "name") name = val
                         else if (key == "tag_prefix") prefix = val
                         else if (key == "asset_name") asset = val
+                        else if (key == "binary_asset") binary = val
                         got_key = 0; key = ""
                     } else { key = val; got_key = 2 }
                     val = ""
@@ -1071,16 +1107,26 @@ check_store_updates() {
             } else {
                 if (c == "\"") { in_str = 1; val = "" }
                 else if (c == ":" && got_key == 2) { got_key = 1 }
-                else if (c == "{") { depth++; got_key = 0; if (depth == 2) { name=""; prefix=""; asset="" } }
-                else if (c == "}") { if (depth == 2 && name != "") print name "|" prefix "|" asset; depth--; got_key = 0 }
+                else if (c == "{") { depth++; got_key = 0; if (depth == 2) { name=""; prefix=""; asset=""; binary="" } }
+                else if (c == "}") { if (depth == 2 && name != "") print name "|" prefix "|" asset "|" binary; depth--; got_key = 0 }
                 else if (c == "," || c == "]") { got_key = 0 }
             }
         }
     }')
 
-    while IFS='|' read -r name prefix asset_name; do
+    local machine
+    machine=$(store_machine_type)
+    while IFS='|' read -r name prefix asset_name binary_pattern; do
         [ -z "$name" ] && continue
         [ -n "$target_script" ] && [ "$name" != "$target_script" ] && continue
+        # A script that ships a compiled program updates to this machine's build.
+        if [ -n "$binary_pattern" ]; then
+            [ -z "$machine" ] && continue
+            asset_name="${binary_pattern//\{machine\}/$machine}"
+            [[ "$asset_name" =~ ^[A-Za-z0-9._-]+$ ]] || continue
+            store_programs["$name"]="$binary_pattern"
+        fi
+        [ -z "$asset_name" ] && continue
         local cur_ver
         cur_ver=$(grep -E "^${name}=" "$versions_file" 2>/dev/null | head -n 1 | cut -d'=' -f2- || true)
         [ -z "$cur_ver" ] && continue
@@ -1162,6 +1208,15 @@ check_store_updates() {
                (command -v wget >/dev/null 2>&1 && wget -qO "$tmp_file" --timeout=20 "$dl_url")) && [ -s "$tmp_file" ]; then
                 chmod +x "$tmp_file"
                 mv "$tmp_file" "$STORE_DIR/$name"
+                # Programs a 1.0.0-era install kept beside its launcher.
+                if [ -n "${store_programs[$name]:-}" ] && [ -d "$STORE_DIR/.bin" ]; then
+                    local m old_prog
+                    for m in termux-arm64 linux-x86_64 linux-arm64 linux-amd64 android-arm64; do
+                        old_prog="${store_programs[$name]//\{machine\}/$m}"
+                        [[ "$old_prog" =~ ^[A-Za-z0-9._-]+$ ]] && rm -f "$STORE_DIR/.bin/$old_prog"
+                    done
+                    rmdir "$STORE_DIR/.bin" 2>/dev/null || true
+                fi
                 local tmp_ver
                 tmp_ver=$(mktemp)
                 grep -v -E "^${name}=" "$versions_file" > "$tmp_ver" 2>/dev/null || true
