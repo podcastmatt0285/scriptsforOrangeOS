@@ -1,8 +1,26 @@
 # ssh-vault (Go)
 
-The Go rewrite of `ssh-vault`, built in phases from the design doc. This
-folder does not replace the bash `ssh-vault` yet: the store still ships the
-bash script until the last phase.
+The Go rewrite of `ssh-vault`, built in phases from the design doc. From
+1.0.0 the store ships this version in place of the old bash script.
+
+## How it ships (1.0.0)
+
+- `ssh-vault` in the repository root is now a small bash launcher. It keeps
+  the `CUSTOM_SCRIPT`, `# DESC:` and `# ARGS:` lines manage-scripts looks
+  for, works out the machine type, and runs the matching program.
+- There are three programs: `ssh-vault-linux-amd64`, `ssh-vault-linux-arm64`
+  and `ssh-vault-android-arm64` (Termux on a phone). Other machines get a
+  plain message saying there is no build for them.
+- `store.json` has `"binary_asset": "ssh-vault-{machine}"`. The store
+  downloads the launcher and this machine's program from the same release,
+  puts the program in `.bin/` in its folder, and removes both on uninstall.
+- Pushing the tag `ssh-vault-v1.0.0` runs the store release workflow. It
+  checks that the program reports the same version as the tag, runs
+  `go vet` and the tests, builds the three programs and uploads them with
+  the launcher.
+- A store from before this change installs only the launcher, which then
+  says to update the store and install ssh-vault again.
+- The first start offers Migrate my vault, as in phase 2.
 
 ## Phase 6: hardening (this version)
 
