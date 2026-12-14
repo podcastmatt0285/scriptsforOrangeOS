@@ -127,6 +127,7 @@ type Host struct {
 	mu      sync.Mutex
 	waiting map[string]*waitingCode
 	paired  map[string]*pairState // by client address
+	relays  []*relay              // sealed links between clients
 	counts  map[string]*ipCount
 	bad     int64
 	closed  bool
@@ -310,6 +311,7 @@ func (h *Host) CancelCode(name string) {
 // Drop ends one client's part in the session.
 func (h *Host) Drop(name string) {
 	h.CancelCode(name)
+	h.StopRelays(name)
 	h.mu.Lock()
 	var ts []*Tunnel
 	var conns []*quic.Conn

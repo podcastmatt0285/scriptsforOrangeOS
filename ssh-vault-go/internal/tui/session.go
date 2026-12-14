@@ -157,6 +157,14 @@ func (m *Model) sessionKey(name string) (tea.Model, tea.Cmd) {
 		if v.Host != nil {
 			return m, m.run(false, m.dropClient)
 		}
+	case "l", "L":
+		if v.Client != nil && active {
+			return m, m.wizard(m.linkWizard)
+		}
+	case "u", "U":
+		if v.Client != nil && len(v.Links) > 0 {
+			return m, m.run(false, m.unlinkWizard)
+		}
 	case "h", "H":
 		if v.Client != nil {
 			return m, m.wizard(m.doorShell)
@@ -303,22 +311,39 @@ func (m *Model) joinWizard(c *Console) {
 func (m *Model) sendWizard(c *Console) {
 	e := m.env
 	heading(c, c.T.Primary, "◈ SEND A FILE OR FOLDER THROUGH THE DOOR", true)
-	peers := e.SessionPeers()
-	if len(peers) == 0 {
+	type target struct {
+		name   string
+		sealed bool
+	}
+	var targets []target
+	for _, p := range e.SessionPeers() {
+		targets = append(targets, target{name: p})
+	}
+	for _, p := range e.SealedPeers() {
+		targets = append(targets, target{name: p, sealed: true})
+	}
+	if len(targets) == 0 {
 		c.Warn("! Nobody is connected to send to yet.")
 		return
 	}
-	peer := peers[0]
-	if len(peers) > 1 {
-		for i, p := range peers {
-			c.Line("  %d. %s", i+1, p)
+	label := func(t target) string {
+		if t.sealed {
+			return t.name + " (sealed link, the host can't read it)"
+		}
+		return t.name
+	}
+	tg := targets[0]
+	if len(targets) > 1 {
+		for i, t := range targets {
+			c.Line("  %d. %s", i+1, label(t))
 		}
 		n, err := strconv.Atoi(strings.TrimSpace(c.Prompt("Send to #", "1")))
-		if err != nil || n < 1 || n > len(peers) {
+		if err != nil || n < 1 || n > len(targets) {
 			return
 		}
-		peer = peers[n-1]
+		tg = targets[n-1]
 	}
+	peer := tg.name
 	path := expandHome(strings.TrimSpace(c.Prompt("File or folder to send", "")))
 	if path == "" {
 		return
@@ -332,14 +357,82 @@ func (m *Model) sendWizard(c *Console) {
 	if skipped > 0 {
 		c.Mute("  %d links or special files will be left out.", skipped)
 	}
-	if strings.ToLower(strings.TrimSpace(c.Prompt("Allow this upload to "+peer+"? (y/n)", "n"))) != "y" {
+	what := pick(tg.sealed, "Allow this sealed transfer to ", "Allow this upload to ")
+	if strings.ToLower(strings.TrimSpace(c.Prompt(what+peer+"? (y/n)", "n"))) != "y" {
 		return
 	}
-	if err := e.SendItem(peer, path); err != nil {
+	send := e.SendItem
+	if tg.sealed {
+		send = e.SendSealed
+	}
+	if err := send(peer, path); err != nil {
 		c.Err("✗ %v", err)
 		return
 	}
 	c.OK("✓ Offered to %s. They're asked to allow it on their side too.", peer)
+}
+
+func (m *Model) linkWizard(c *Console) {
+	e := m.env
+	heading(c, c.T.Primary, "◈ SEALED LINK TO ANOTHER CLIENT", true)
+	c.Hint("Files over a sealed link pass through the host, but only the two",
+		"clients hold its keys. The host's person is asked to carry it,",
+		"and you both compare five safety words before any file moves.")
+	others, err := e.SessionOthers()
+	if err != nil {
+		c.Err("✗ %v", err)
+		return
+	}
+	if len(others) == 0 {
+		c.Warn("! Nobody else is in this session yet.")
+		return
+	}
+	peer := others[0]
+	if len(others) > 1 {
+		for i, n := range others {
+			c.Line("  %d. %s", i+1, n)
+		}
+		n, err := strconv.Atoi(strings.TrimSpace(c.Prompt("Link to #", "1")))
+		if err != nil || n < 1 || n > len(others) {
+			return
+		}
+		peer = others[n-1]
+	} else if strings.ToLower(strings.TrimSpace(c.Prompt("Open a sealed link to "+peer+"? (y/n)", "y"))) != "y" {
+		return
+	}
+	run, err := e.LinkPeer(peer)
+	if err != nil {
+		c.Err("✗ %v", err)
+		return
+	}
+	go run()
+	e.Security("DOOR", "Asked for a sealed link to "+peer)
+	c.OK("✓ Asked the host to carry a sealed link to %s. Watch for the safety words.", peer)
+}
+
+func (m *Model) unlinkWizard(c *Console) {
+	e := m.env
+	links := e.Door.View().Links
+	if len(links) == 0 {
+		return
+	}
+	heading(c, c.T.Primary, "◈ CLOSE A SEALED LINK", true)
+	peer := links[0].Peer
+	if len(links) > 1 {
+		for i, l := range links {
+			c.Line("  %d. %s", i+1, l.Peer)
+		}
+		n, err := strconv.Atoi(strings.TrimSpace(c.Prompt("Close the sealed link with #", "")))
+		if err != nil || n < 1 || n > len(links) {
+			return
+		}
+		peer = links[n-1].Peer
+	} else if strings.ToLower(strings.TrimSpace(c.Prompt("Close the sealed link with "+peer+"? Its keys are wiped. (y/n)", "n"))) != "y" {
+		return
+	}
+	e.UnlinkPeer(peer, "closed by "+e.S.Device)
+	e.Security("DOOR", "Closed the sealed link with "+peer)
+	m.setStatus("✓ Sealed link with " + peer + " closed and its keys wiped.")
 }
 
 // doorSSH is the ssh setup for the host reached through the door.
@@ -515,6 +608,14 @@ func (m *Model) renderSession(c *canvas.Canvas) {
 			}
 			put(st, fmt.Sprintf("%s %-10s %-12s %s", t.Bullet, canvas.Clip(x.Name, 10), canvas.Clip(shortState(x.State), 12), detail))
 		}
+		if rs := v.Host.Relays(); len(rs) > 0 {
+			row++
+			put(t.Accent, "Sealed links you carry (you can't read them):")
+			for _, r := range rs {
+				put(theme.Text, fmt.Sprintf("  %s ⇄ %s  →%s ←%s", r.From, r.To,
+					door.HumanSize(r.FromTo), door.HumanSize(r.ToFrom)))
+			}
+		}
 		keys = []string{"a", "Add", "s", "Send", "d", "Drop", "x", "Close", "b", "Back"}
 	case v.Client != nil && active:
 		put(theme.OK, "In "+v.Peer+"'s session as "+v.Name+".")
@@ -525,9 +626,30 @@ func (m *Model) renderSession(c *canvas.Canvas) {
 		if e.Tunnel.Alias != "" {
 			put(theme.Text, "Postgres: 127.0.0.1:"+e.Tunnel.LocalPort+" through the door.")
 		}
+		if len(v.Links) > 0 {
+			row++
+			put(t.Accent, "Sealed links (only you two hold the keys):")
+			for _, l := range v.Links {
+				st, txt := theme.Text, ""
+				switch {
+				case l.Setting:
+					txt = "setting up…"
+				case !l.OKSelf:
+					st, txt = theme.Warn, "compare these words:"
+				case !l.OKPeer:
+					txt = "waits for " + l.Peer + "'s yes"
+				default:
+					st, txt = theme.OK, fmt.Sprintf("ready ↑%s ↓%s ⟳%d", door.HumanSize(l.Sent), door.HumanSize(l.Received), l.Rotations)
+				}
+				put(st, fmt.Sprintf("  ⇄ %-10s %s", canvas.Clip(l.Peer, 10), txt))
+				if !l.Setting && !l.OKSelf {
+					put(theme.White, "      "+l.Words)
+				}
+			}
+		}
 		row++
-		put(t.Primary, "s send  h shell  g Postgres  p push key")
-		keys = []string{"s", "Send", "h", "Shell", "g", "DB", "x", "Leave", "b", "Back"}
+		put(t.Primary, "s send  l/u link  h shell  g DB  p key")
+		keys = []string{"s", "Send", "l", "Link", "h", "Shell", "g", "DB", "x", "Leave", "b", "Back"}
 	case v.Joining:
 		if v.Words == "" {
 			put(theme.Text, "Knocking on the host's gate…")
@@ -627,7 +749,7 @@ func (m *Model) sessionHint(v core.DoorView, active bool) string {
 	case v.Host != nil:
 		return "Each client needs its own code. Nobody can control this host."
 	case v.Client != nil && active:
-		return "Everything here goes through the three-hole door. x leaves."
+		return "Everything here goes through the three-hole door. l links to another client."
 	case v.Joining:
 		return "The host's person must let you in. x stops waiting."
 	}

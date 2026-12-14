@@ -12,6 +12,7 @@ import (
 
 	"github.com/podcastmatt0285/scriptsforOrangeOS/ssh-vault-go/internal/catalog"
 	"github.com/podcastmatt0285/scriptsforOrangeOS/ssh-vault-go/internal/door"
+	"github.com/podcastmatt0285/scriptsforOrangeOS/ssh-vault-go/internal/seclog"
 	"github.com/podcastmatt0285/scriptsforOrangeOS/ssh-vault-go/internal/vault"
 	"golang.org/x/crypto/chacha20poly1305"
 )
@@ -109,6 +110,15 @@ type Door struct {
 	// cancel stops a join still under way; closed is set by CloseSession.
 	cancel context.CancelFunc
 	closed bool
+
+	// peers are this client's sealed links to other clients; linking
+	// holds the names being set up.
+	peers   map[string]*door.PeerLink
+	linking map[string]bool
+	sealer  door.Sealer
+	policy  door.RekeyPolicy
+	// peerOpener makes the opener for one sealed link.
+	peerOpener func(peer string) door.Opener
 
 	questions []*Question
 	events    []string
@@ -235,6 +245,19 @@ type DoorView struct {
 	Peer    string // the host's name (client)
 	Name    string // this device's name in the session (client)
 	Ended   string
+	Links   []LinkView // sealed links to other clients (client)
+}
+
+// LinkView is one sealed link to another client.
+type LinkView struct {
+	Peer      string
+	Words     string
+	Setting   bool // still being set up
+	OKSelf    bool // this side's person said the words match
+	OKPeer    bool // the other side's person did
+	Sent      int64
+	Received  int64
+	Rotations int64
 }
 
 // View reads the session state.
@@ -249,6 +272,15 @@ func (d *Door) View() DoorView {
 	if d.fwd != nil {
 		v.SSHPort = d.fwd.Port()
 	}
+	for name := range d.linking {
+		v.Links = append(v.Links, LinkView{Peer: name, Setting: true})
+	}
+	for name, l := range d.peers {
+		s, p := l.Confirmed()
+		v.Links = append(v.Links, LinkView{Peer: name, Words: l.Words, OKSelf: s, OKPeer: p,
+			Sent: l.T.Sent.Load(), Received: l.T.Received.Load(), Rotations: l.T.Rotations.Load()})
+	}
+	sort.Slice(v.Links, func(i, j int) bool { return v.Links[i].Peer < v.Links[j].Peer })
 	return v
 }
 
@@ -311,6 +343,7 @@ func (e *Env) OpenHostSession(mode string) error {
 	e.CloseSession("replaced by a new session") // an ended one, if any
 	d := &Door{}
 	hostLog := e.Log // the session's goroutines never read Env itself
+	mk := e.openers()
 	h, err := door.OpenHost(door.HostConfig{
 		Port:    e.GatePort(),
 		Mode:    mode,
@@ -325,7 +358,7 @@ func (e *Env) OpenHostSession(mode string) error {
 				"    "+words,
 				"Let them in only if "+client+"'s screen shows the same three words.")
 		},
-		Opener: func(client string) door.Opener { return e.doorOpener(d, func() string { return client }, true) },
+		Opener: func(client string) door.Opener { return mk(d, func() string { return client }, roleHost) },
 		Event: func(kind, detail string) {
 			hostLog.Add("DOOR", detail)
 			d.event(detail)
@@ -339,35 +372,76 @@ func (e *Env) OpenHostSession(mode string) error {
 	return nil
 }
 
+const (
+	roleHost   = "host"
+	roleClient = "client"
+	rolePeer   = "peer" // a sealed link to another client
+)
+
 // doorOpener answers channels the other side opens: transfers (after the
-// person allows them) and, on a host, OpenSSH inside the door.
-func (e *Env) doorOpener(d *Door, peerName func() string, host bool) door.Opener {
+// person allows them); on a host, OpenSSH inside the door, the list of
+// clients and sealed links between clients (after the person allows
+// carrying them); on a client, a sealed link another client asked for.
+func (e *Env) doorOpener(d *Door, peerName func() string, role string) door.Opener {
+	return e.openers()(d, peerName, role)
+}
+
+// openers captures the settings an opener needs, so the session's
+// goroutines never read Env itself.
+func (e *Env) openers() func(d *Door, peerName func() string, role string) door.Opener {
 	log, sshd, downloads, device := e.Log, e.S.SSHDPort, e.P.Downloads, e.S.Device
+	return func(d *Door, peerName func() string, role string) door.Opener {
+		return openerFor(log, sshd, downloads, device, d, peerName, role)
+	}
+}
+
+func openerFor(log *seclog.Log, sshd int, downloads, device string, d *Door, peerName func() string, role string) door.Opener {
 	return func(kind string, meta []byte) (func(*door.Channel), string) {
 		peer := peerName()
 		switch kind {
 		case door.SSHKind:
-			if !host {
+			if role != roleHost {
 				return nil, "nobody can open SSH on a client"
 			}
 			log.Add("DOOR", "OpenSSH through the door for "+peer)
 			return door.ServeSSH(sshd), ""
+		case door.WhoKind:
+			h := d.View().Host
+			if role != roleHost || h == nil {
+				return nil, "not offered"
+			}
+			return h.ServeWho(peer), ""
+		case door.PeerKind:
+			switch role {
+			case roleHost:
+				return d.hostRelay(log, peer, string(meta))
+			case roleClient:
+				return d.acceptLink(log, string(meta))
+			}
+			return nil, "not offered on a sealed link"
 		case door.XferKind:
 			o, err := door.ParseOffer(meta)
 			if err != nil {
 				return nil, err.Error()
 			}
-			verb := "upload"
-			if !host {
-				verb = "download"
+			title, verb := "Allow this upload?", "upload"
+			switch role {
+			case roleClient:
+				title, verb = "Allow this download?", "download"
+			case rolePeer:
+				title, verb = "Allow this sealed transfer?", "sealed transfer"
 			}
-			if !d.ask(fmt.Sprintf("Allow this %s?", verb), door.ApproveWait,
+			if !d.ask(title, door.ApproveWait,
 				fmt.Sprintf("Allow %s of %s from %s?", verb, o.Describe(), peer),
 				"It will be saved in "+downloads) {
 				log.Add("DOOR", fmt.Sprintf("Refused %s of %s from %s", verb, o.Describe(), peer))
 				return nil, "declined by " + device
 			}
-			t := d.newTransfer(false, peer, o.Describe(), o.Size)
+			from := peer
+			if role == rolePeer {
+				from += " (sealed)"
+			}
+			t := d.newTransfer(false, from, o.Describe(), o.Size)
 			return func(ch *door.Channel) {
 				p, err := door.ReceiveItem(ch, o, downloads, func(done, _ int64) { d.progress(t, done) })
 				if err != nil {
@@ -377,11 +451,137 @@ func (e *Env) doorOpener(d *Door, peerName func() string, host bool) door.Opener
 				}
 				d.progress(t, o.Size)
 				d.finish(t, "saved as "+p, false)
-				log.Add("DOOR", fmt.Sprintf("Received %s from %s, saved as %s", o.Describe(), peer, p))
+				log.Add("DOOR", fmt.Sprintf("Received %s from %s, saved as %s", o.Describe(), from, p))
 			}, ""
 		}
 		return nil, "not offered"
 	}
+}
+
+// hostRelay answers a client that asks for a sealed link to another
+// client: the host's person decides, then the host carries it.
+func (d *Door) hostRelay(log *seclog.Log, from, to string) (func(*door.Channel), string) {
+	h := d.View().Host
+	if h == nil {
+		return nil, "the session is closing"
+	}
+	if door.ValidName(to) != nil || h.Tunnel(to) == nil || to == from {
+		return nil, to + " isn't in this session"
+	}
+	if !d.ask("Carry a sealed link?", door.ApproveWait,
+		from+" wants a sealed link to "+to+" for sending files.",
+		"You carry it but can't read it: you see only how much passes.",
+		"Both of them still allow each file on their own screens.") {
+		log.Add("DOOR", "Refused a sealed link from "+from+" to "+to)
+		return nil, "the host said no"
+	}
+	b, err := h.OpenRelay(from, to)
+	if err != nil {
+		return nil, err.Error()
+	}
+	log.Add("DOOR", "Carrying a sealed link from "+from+" to "+to)
+	return func(a *door.Channel) { h.Relay(a, b, from, to) }, ""
+}
+
+// acceptLink takes a sealed link the host opened for another client.
+func (d *Door) acceptLink(log *seclog.Log, from string) (func(*door.Channel), string) {
+	d.mu.Lock()
+	t, sealer, policy := d.client, d.sealer, d.policy
+	busy := d.peers[from] != nil || d.linking[from]
+	full := len(d.peers)+len(d.linking) >= maxLinks
+	if t != nil && !busy && !full {
+		if d.linking == nil {
+			d.linking = map[string]bool{}
+		}
+		d.linking[from] = true
+	}
+	d.mu.Unlock()
+	switch {
+	case t == nil:
+		return nil, "not in a session"
+	case busy:
+		return nil, "a link with " + from + " is already open"
+	case full:
+		return nil, "too many sealed links"
+	}
+	opener := d.linkOpener(log, from)
+	return func(ch *door.Channel) {
+		l, err := door.AcceptPeer(ch, t, from, door.PeerConfig{Sealer: sealer, Policy: policy, Opener: opener})
+		d.linked(log, from, l, err)
+	}, ""
+}
+
+const maxLinks = 8
+
+// linkOpener answers what the other client offers over a sealed link.
+// The env's settings it needs were captured when the session opened.
+func (d *Door) linkOpener(log *seclog.Log, peer string) door.Opener {
+	d.mu.Lock()
+	op := d.peerOpener
+	d.mu.Unlock()
+	if op == nil {
+		return func(string, []byte) (func(*door.Channel), string) { return nil, "refused" }
+	}
+	return op(peer)
+}
+
+// linked files a sealed link once it's set up (or failed) and asks this
+// side's person to compare the safety words.
+func (d *Door) linked(log *seclog.Log, peer string, l *door.PeerLink, err error) {
+	d.mu.Lock()
+	delete(d.linking, peer)
+	closed := d.closed
+	if err == nil && !closed {
+		if d.peers == nil {
+			d.peers = map[string]*door.PeerLink{}
+		}
+		d.peers[peer] = l
+	}
+	d.mu.Unlock()
+	if err != nil {
+		log.Add("DOOR", "Sealed link with "+peer+" failed: "+err.Error())
+		d.event("Sealed link with " + peer + " failed")
+		return
+	}
+	if closed {
+		l.T.Close("the session closed")
+		return
+	}
+	l.SetOnPeerConfirmed(func() { d.event(peer + " confirmed the safety words") })
+	l.T.SetOnClose(func(reason string) {
+		d.mu.Lock()
+		if d.peers[peer] == l {
+			delete(d.peers, peer)
+		}
+		d.mu.Unlock()
+		log.Add("DOOR", "Sealed link with "+peer+" ended: "+reason)
+		d.event("Sealed link with " + peer + " ended: " + reason)
+	})
+	select {
+	case <-l.T.Done(): // it ended already
+		return
+	default:
+	}
+	log.Add("DOOR", fmt.Sprintf("Sealed link with %s set up; safety words %q", peer, l.Words))
+	d.event("Sealed link with " + peer + ": compare the safety words")
+	go func() {
+		yes := d.ask("Do the safety words match?", door.ApproveWait,
+			"Sealed link with "+peer+". Safety words:",
+			"    "+l.Words,
+			"Compare them with "+peer+"'s person by voice or another app,",
+			"not through the host. Say yes only if all five match.")
+		if !yes {
+			log.Add("ALERT", "Safety words with "+peer+" not confirmed; the sealed link was closed")
+			l.T.Close("the safety words weren't confirmed")
+			return
+		}
+		if err := l.Confirm(); err != nil {
+			log.Add("DOOR", "Couldn't tell "+peer+" the words matched: "+err.Error())
+			return
+		}
+		log.Add("DOOR", "Safety words with "+peer+" confirmed")
+		d.event("You confirmed the safety words with " + peer)
+	}()
 }
 
 // AddSessionClient makes a one-time code for a client name.
@@ -419,7 +619,10 @@ func (e *Env) StartJoin(addr, code string) (func(), error) {
 		}
 		return d.joinHost
 	}
-	opener := e.doorOpener(d, host, false)
+	mk := e.openers()
+	d.sealer, d.policy = sealer, e.doorPolicy()
+	d.peerOpener = func(p string) door.Opener { return mk(d, func() string { return p }, rolePeer) }
+	opener := e.doorOpener(d, host, roleClient)
 	log := e.Log
 	return func() {
 		defer cancel()
@@ -443,7 +646,7 @@ func (e *Env) StartJoin(addr, code string) (func(), error) {
 			}
 			return
 		}
-		t.OnClose = func(reason string) {
+		t.SetOnClose(func(reason string) {
 			log.Add("DOOR", "Session with "+t.Peer+" ended: "+reason)
 			d.event("Session ended: " + reason)
 			d.mu.Lock()
@@ -453,7 +656,7 @@ func (e *Env) StartJoin(addr, code string) (func(), error) {
 			if f != nil {
 				f.Close()
 			}
-		}
+		})
 		f, _ := door.ForwardSSH(t)
 		d.mu.Lock()
 		if d.closed { // left just as the host let this device in
@@ -468,7 +671,7 @@ func (e *Env) StartJoin(addr, code string) (func(), error) {
 		d.client, d.fwd, d.joining = t, f, false
 		d.mu.Unlock()
 		select {
-		case <-t.Done(): // it ended before OnClose was set
+		case <-t.Done(): // it ended before the forwarder was filed
 			if f != nil {
 				f.Close()
 			}
@@ -528,6 +731,125 @@ func (e *Env) SendItem(peer, path string) error {
 	return nil
 }
 
+// SessionOthers asks the host which other clients are in the session.
+func (e *Env) SessionOthers() ([]string, error) {
+	c := e.Door.View().Client
+	if c == nil {
+		return nil, errors.New("join a session first")
+	}
+	return door.Who(c)
+}
+
+// LinkPeer starts a sealed link to another client in the session. It
+// returns the slow part (the host's OK, the exchange) to run in the
+// background; the safety words then show as a question.
+func (e *Env) LinkPeer(peer string) (func(), error) {
+	d := e.Door
+	if d == nil {
+		return nil, errors.New("join a session first")
+	}
+	if err := door.ValidName(peer); err != nil {
+		return nil, err
+	}
+	d.mu.Lock()
+	t, sealer, policy := d.client, d.sealer, d.policy
+	busy := d.peers[peer] != nil || d.linking[peer]
+	full := len(d.peers)+len(d.linking) >= maxLinks
+	if t != nil && !busy && !full {
+		if d.linking == nil {
+			d.linking = map[string]bool{}
+		}
+		d.linking[peer] = true
+	}
+	d.mu.Unlock()
+	switch {
+	case t == nil:
+		return nil, errors.New("join a session first")
+	case peer == t.Self:
+		d.mu.Lock()
+		delete(d.linking, peer)
+		d.mu.Unlock()
+		return nil, errors.New("that's this device")
+	case busy:
+		return nil, errors.New("a sealed link with " + peer + " is already open")
+	case full:
+		return nil, errors.New("too many sealed links")
+	}
+	log := e.Log
+	opener := d.linkOpener(log, peer)
+	return func() {
+		d.event("Asking " + t.Peer + " for a sealed link to " + peer)
+		l, err := door.DialPeer(t, peer, door.PeerConfig{Sealer: sealer, Policy: policy, Opener: opener})
+		d.linked(log, peer, l, err)
+	}, nil
+}
+
+// UnlinkPeer closes a sealed link and wipes its keys.
+func (e *Env) UnlinkPeer(peer, reason string) {
+	d := e.Door
+	if d == nil {
+		return
+	}
+	d.mu.Lock()
+	l := d.peers[peer]
+	d.mu.Unlock()
+	if l != nil {
+		l.T.Close(reason)
+	}
+}
+
+// SealedPeers lists the clients this client can send to over a sealed
+// link: the ones whose safety words this side's person confirmed.
+func (e *Env) SealedPeers() []string {
+	var out []string
+	for _, l := range e.Door.View().Links {
+		if l.OKSelf {
+			out = append(out, l.Peer)
+		}
+	}
+	return out
+}
+
+// SendSealed sends a file or folder over a sealed link. The person on
+// this side has already said yes.
+func (e *Env) SendSealed(peer, path string) error {
+	d := e.Door
+	if d == nil {
+		return errors.New("no session is open")
+	}
+	d.mu.Lock()
+	l := d.peers[peer]
+	d.mu.Unlock()
+	if l == nil {
+		return errors.New("no sealed link with " + peer)
+	}
+	if s, _ := l.Confirmed(); !s {
+		return door.ErrWordsNotConfirmed
+	}
+	o, _, skipped, err := door.Scan(path)
+	if err != nil {
+		return err
+	}
+	log := e.Log
+	x := d.newTransfer(true, peer+" (sealed)", o.Describe(), o.Size)
+	go func() {
+		name, err := l.SendItem(path, func(done, _ int64) { d.progress(x, done) })
+		if err != nil {
+			d.finish(x, err.Error(), true)
+			log.Add("DOOR", fmt.Sprintf("Sending %s to %s over the sealed link failed: %v", o.Describe(), peer, err))
+			return
+		}
+		d.progress(x, o.Size)
+		msg := "saved there as " + name
+		if skipped > 0 {
+			msg += fmt.Sprintf(" (%d links or special files left out)", skipped)
+		}
+		d.finish(x, msg, false)
+		log.Add("DOOR", fmt.Sprintf("Sent %s to %s over the sealed link", o.Describe(), peer))
+	}()
+	return nil
+}
+
 // SessionPeers lists who this device can send to.
 func (e *Env) SessionPeers() []string {
 	v := e.Door.View()
@@ -562,7 +884,14 @@ func (e *Env) CloseSession(reason string) {
 	qs := d.questions
 	d.questions = nil
 	h, c, f, cancel := d.host, d.client, d.fwd, d.cancel
+	var links []*door.PeerLink
+	for _, l := range d.peers {
+		links = append(links, l)
+	}
 	d.mu.Unlock()
+	for _, l := range links {
+		l.T.Close(reason)
+	}
 	if cancel != nil {
 		cancel()
 	}
