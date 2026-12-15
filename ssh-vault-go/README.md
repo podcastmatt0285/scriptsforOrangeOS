@@ -582,7 +582,7 @@ go test ./...
 
 ### Releases and how the store picks a build
 
-- Pushing a tag such as `ssh-vault-v1.0.1` runs `.github/workflows/store-release.yml`. It checks that `ssh-vault --version` matches the tag, runs `go vet` and the tests, and builds three static programs (`CGO_ENABLED=0`, `-trimpath`, `-ldflags "-s -w"`):
+- Pushing a tag such as `ssh-vault-v1.0.2` runs `.github/workflows/store-release.yml`. It checks that `ssh-vault --version` matches the tag, runs `go vet` and the tests, and builds three static programs (`CGO_ENABLED=0`, `-trimpath`, `-ldflags "-s -w"`):
 
   | GOOS/GOARCH | Release file |
   | --- | --- |
@@ -621,7 +621,7 @@ Known wording bug: the migration screen says "Remove SSH-Vault from your authent
 | 6 | Fuzz tests and fixes: queued refusals with a 2-second close, archive extraction confined to Downloads, a bounded gate memory |
 | 1.0.0 | Released through the store in place of the bash script |
 | 1.0.1 | Three named builds, picked by the store; no launcher |
-| next | Four-item home screen with everything else under Settings, plain-language help pages and this guide |
+| 1.0.2 | Four-item home screen with everything else under Settings, plain-language help pages and this guide |
 
 ---
 

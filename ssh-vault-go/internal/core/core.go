@@ -32,7 +32,7 @@ import (
 )
 
 // Version is the app version shown on screen and by --version.
-const Version = "1.0.1"
+const Version = "1.0.2"
 
 // ErrLocked is returned by actions that need the vault open.
 var ErrLocked = errors.New("the vault is locked")
