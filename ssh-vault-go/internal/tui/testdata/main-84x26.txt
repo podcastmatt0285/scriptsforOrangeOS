@@ -18,7 +18,7 @@
 │                                       │  │                                       │
 │ • Get help on this device             │  │ • My computers & safety               │
 │ • Help a device that agrees           │  │ • Locks after 15 min                  │
-│ • Press ! anytime to stop             │  │ • Version 1.0.1                       │
+│ • Press ! anytime to stop             │  │ • Version 1.0.2                       │
 │                                       │  │                                       │
 ╰───────────────────────────────────────╯  ╰───────────────────────────────────────╯
  Tip: New here? Press 1 to share a file, or ? for a short guide.
