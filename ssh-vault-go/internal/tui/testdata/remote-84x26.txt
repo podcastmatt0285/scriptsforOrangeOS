@@ -1,25 +1,25 @@
-╭─ ◈ REMOTE TERMINAL CONTROL DESK ────────────────────────────────────────────────╮
-│  Target Node: Prompt on Launch       │ Approval Gate: DIRECT                     │
-│  Agent Lock: ForwardAgent=no │ Socket: Direct │ Alerts: 0                        │
+╭─ ⚙ REMOTE CONTROL ──────────────────────────────────────────────────────────────╮
+│  Work on another device from this one, or let someone work on this one.          │
+│  Computer: none               │ Session: none │ Warnings: 0                      │
 ╰──────────────────────────────────────────────────────────────────────────────────╯
-╭─ REMOTE CONTROL OPERATIONS ─────────────────────────────────────────────────────╮
-│                                                                                  │
-│   ◈ Launch Encrypted Interactive Remote Shell (Hardened SSH)                     │
-│                                                                                  │
-│   ◈ Attach / Create Persistent Remote tmux Session                               │
-│                                                                                  │
-│   ▸ Request Remote Control Authorization (via Postgres Queue)                    │
-│                                                                                  │
-│   ◈ Host Approval Gate (Approve / Deny Incoming Control Requests)                │
-│                                                                                  │
-│   ◈ Dispatch Single Audited Remote Command                                       │
-│                                                                                  │
-│   ◈ Emergency Revoke & Terminate Remote Sessions                                 │
-│                                                                                  │
-│                                                                                  │
-│                                                                                  │
-│                                                                                  │
-│                                                                                  │
-╰──────────────────────────────────────────────────────────────────────────────────╯
- Tip: Ask the host for permission. Only if its gate is ENFORCED.
-  ↑/↓  Select   Enter  Launch   b  Back   ?  Help
+╭─ CHOOSE ──────────────────────────────────╮  ╭─ ABOUT THIS ─────────────────────╮
+│ ◈ 1 Get help on this device                │ │                                   │
+│                                            │ │ This starts a remote control      │
+│ ▸ 2 Help someone else                      │ │ session on this device. Press a   │
+│                                            │ │ to make a one-time code, and give │
+│ ◈ 3 Time limits & settings                 │ │ it to the other person another    │
+│                                            │ │ way, for example by phone.        │
+│                                            │ │                                   │
+│                                            │ │ Once they join and say yes, you   │
+│                                            │ │ can open their command line (h),  │
+│                                            │ │ one that keeps running (t), or    │
+│                                            │ │ run one command (c).              │
+│                                            │ │                                   │
+│                                            │ │ Nobody can take control of this   │
+│                                            │ │ device this way. Only the device  │
+│                                            │ │ that joins can be controlled.     │
+│                                            │ │                                   │
+│                                            │ │                                   │
+╰────────────────────────────────────────────╯ ╰───────────────────────────────────╯
+ Tip: Starts a session here. The other device must say yes.
+  ↑/↓  Choose   Enter  Open   b  Back   ?  Help

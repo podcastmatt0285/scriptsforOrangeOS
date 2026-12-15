@@ -6,6 +6,7 @@ import (
 
 	"github.com/podcastmatt0285/scriptsforOrangeOS/ssh-vault-go/internal/canvas"
 	"github.com/podcastmatt0285/scriptsforOrangeOS/ssh-vault-go/internal/core"
+	"github.com/podcastmatt0285/scriptsforOrangeOS/ssh-vault-go/internal/door"
 	"github.com/podcastmatt0285/scriptsforOrangeOS/ssh-vault-go/internal/theme"
 	"github.com/podcastmatt0285/scriptsforOrangeOS/ssh-vault-go/internal/vault"
 )
@@ -17,102 +18,6 @@ const (
 )
 
 type seg = canvas.Seg
-
-// desk is one sub-dashboard's menu.
-type desk struct {
-	items []string
-	hints []string
-}
-
-var dataDesk = desk{
-	items: []string{
-		"Connect / Switch Host Profile (Encrypted SSH + DB Tunnel)",
-		"Push Client SSH Public Key to Host (First-Time Setup)",
-		".v512 Sealed Files (Seal / Open with a Passphrase)",
-		"Host & Publish File / Folder / Media (with .v512 Seal)",
-		"Browse Hosted Catalog, Download & Auto-Decrypt",
-		"Stream Hosted Media Directly Over SSH Pipe",
-		"Close Active SSH Data Tunnel",
-	},
-	hints: []string{
-		"Link to the host. First time? Do Push Key first.",
-		"Once per host: copies your key, asks its password once.",
-		"Seal or open a .v512 file with its own passphrase.",
-		"Run on the host: lists a file there for others to get.",
-		"See the host's file list; type an ID to download it.",
-		"Play audio/video from the host. Not for .v512 files.",
-		"Disconnect from the host.",
-	},
-}
-
-var remoteDesk = desk{
-	items: []string{
-		"Launch Encrypted Interactive Remote Shell (Hardened SSH)",
-		"Attach / Create Persistent Remote tmux Session",
-		"Request Remote Control Authorization (via Postgres Queue)",
-		"Host Approval Gate (Approve / Deny Incoming Control Requests)",
-		"Dispatch Single Audited Remote Command",
-		"Emergency Revoke & Terminate Remote Sessions",
-	},
-	hints: []string{
-		"Use the host's command line here. Type exit to leave.",
-		"A host command line that keeps running if you disconnect.",
-		"Ask the host for permission. Only if its gate is ENFORCED.",
-		"On the host: approve or deny requests from other devices.",
-		"Run one command on the host and see what it prints.",
-		"Emergency: cut every link to every host right now.",
-	},
-}
-
-var securityDesk = desk{
-	items: []string{
-		"Live Connection & Port Inspector (Open / Close Ports & Tunnels)",
-		"Saved Host Profiles, SSH Public Key Push & Known Hosts",
-		"Live Network Traffic & Socket Bandwidth Gauge (RX / TX)",
-		"Postgres Database Health, Interface Bind & Session Monitor",
-		"Remote Device Telemetry (CPU, RAM, Load & Uptime via SSH)",
-		".v512 Sealed Files (Seal / Open with a Passphrase)",
-		"Re-seal Old .v512 Files (from the Bash Version)",
-		"Force New Key Signing & Ban / Block / Report Malicious IP",
-	},
-	hints: []string{
-		"See what's listening; close tunnels or stop a program.",
-		"Hosts you've connected to, their keys, and your own key.",
-		"Live upload and download speed. Press q to stop it.",
-		"Check the host's database answers, and who is using it.",
-		"CPU, memory and uptime of the host, or of this device.",
-		"Seal or open a .v512 file with its own passphrase.",
-		"Turn old bash .v512 files into passphrase-sealed ones.",
-		"New SSH key, block an IP, write a report, or read logs.",
-	},
-}
-
-var settingsDesk = desk{
-	items: []string{
-		"Color Scheme Theme (OrangeOS / Cyan / Matrix / Crimson)",
-		"Font & Glyph Mode (Nerd Unicode / Clean ASCII)",
-		"Edit Username & Device Name",
-		"Edit User Profile (Bio & Avatar Badge/Path)",
-		"Change Door 1 Passphrase",
-		"Toggle Remote Control Host Approval Gate",
-		"Configure Tunnel Postgres Role, Database & Password",
-		"Configure Default Local Postgres URI",
-		"Idle Lock Timer (Minutes or Never)",
-		"Door Sessions (Gate Port, Code Time, Key Changes, sshd Port)",
-	},
-	hints: []string{
-		"Each Enter switches to the next color scheme.",
-		"Use ASCII if you see boxes or ? instead of symbols.",
-		"The name shown on screen and put on new keys.",
-		"The short text and badge shown at the top.",
-		"Change the passphrase that opens ssh-vault.",
-		"Host only: other devices must ask before remote use.",
-		"Database login that c uses on the host.",
-		"Database used when no host is connected.",
-		"Locks the app after this long with no key press.",
-		"How hosting a door session works on this device.",
-	},
-}
 
 // statusLine is the bottom line message (STATUS_MSG), shown once.
 type statusLine struct {
@@ -189,38 +94,45 @@ func tunnelLabel(e *core.Env, empty string) string {
 
 func onOff(b bool) string { return pick(b, "ON", "OFF") }
 
-// renderMain is the bash draw_main_dashboard.
+// renderMain is the home screen: four boxes, one per everyday job, laid
+// out like the bash draw_main_dashboard.
 func (m *Model) renderMain(c *canvas.Canvas) {
 	e, t := m.env, m.env.Theme()
 	cols, lines := c.Cols, c.Rows
 	sel := m.mainSel
-	tun := tunnelLabel(e, "STANDBY [Press c to Connect]")
+	comp := tunnelLabel(e, "none")
 	if e.Tunnel.Target != "" && e.Tunnel.SSHPort != "" && e.Tunnel.SSHPort != "22" {
-		tun += ":" + e.Tunnel.SSHPort
+		comp += ":" + e.Tunnel.SSHPort
 	}
-	pg := m.pgState()
+	sess := "none"
+	if e.Door.Active() {
+		sess = "open"
+		if v := e.Door.View(); v.Mode == door.ModeControl {
+			sess = "remote control"
+		}
+	}
 
 	for r := 0; r < 3; r++ {
 		c.Fill(r, 0, cols, theme.BgHero)
 	}
 	h := theme.BgHero
 	c.PutSegs(0, 2,
-		seg{Style: h + t.Primary, Text: "✦ SSH-VAULT CLIENT DASHBOARD"},
+		seg{Style: h + t.Primary, Text: "✦ SSH-VAULT"},
 		seg{Style: h, Text: "   "},
 		seg{Style: h + theme.White, Text: e.S.Avatar + " " + e.S.Username + "@" + e.S.Device})
 	c.PutSegs(1, 2,
-		seg{Style: h + t.Accent, Text: "Door 1: OPEN (lock " + idleText(e.S.IdleLockMinutes) + ")"},
-		seg{Style: h + theme.Muted, Text: "  │  Host:"},
+		seg{Style: h + t.Accent, Text: "Unlocked (locks after " + idleText(e.S.IdleLockMinutes) + ")"},
+		seg{Style: h + theme.Muted, Text: "  │  Session:"},
 		seg{Style: h, Text: " "},
-		seg{Style: h + pick(e.Tunnel.Target != "", theme.OK, t.Alt), Text: canvas.Fit(tun, 28)},
-		seg{Style: h + theme.Muted, Text: "  │  DB:"},
+		seg{Style: h + pick(e.Door.Active(), theme.OK, t.Alt), Text: sess},
+		seg{Style: h + theme.Muted, Text: "  │  Computer:"},
 		seg{Style: h, Text: " "},
-		seg{Style: h + pgColor(pg), Text: pg})
+		seg{Style: h + pick(e.Tunnel.Target != "", theme.OK, t.Alt), Text: canvas.Fit(comp, 20)})
 	c.PutSegs(2, 2,
 		seg{Style: h + theme.Muted, Text: "Bio:"},
 		seg{Style: h, Text: " "},
-		seg{Style: h + theme.Text, Text: canvas.Fit(e.S.Bio, cols-38)},
-		seg{Style: h + theme.Muted, Text: "  │  Security Alerts:"},
+		seg{Style: h + theme.Text, Text: canvas.Fit(e.S.Bio, cols-31)},
+		seg{Style: h + theme.Muted, Text: "  │  Warnings:"},
 		seg{Style: h, Text: " "},
 		seg{Style: h + alertColor(m.alerts()), Text: fmt.Sprint(m.alerts())})
 
@@ -228,59 +140,48 @@ func (m *Model) renderMain(c *canvas.Canvas) {
 	colW := (cols - gap) / 2
 	rightX := colW + gap
 	inner := colW - 4
-	mainH := 9
 	border := func(i int) string { return pick(sel == i, t.Accent, t.Border) }
-
-	card := func(top, left, idx int, title, open, idle string, lines [3]seg) {
-		c.Box(top, left, colW, mainH, title, border(idx), t.Accent)
+	card := func(top, left, height, idx int, title, summary string, l [3]seg) {
+		c.Box(top, left, colW, height, title, border(idx), t.Accent)
 		if sel == idx {
-			c.Put(top+2, left+2, t.BgSel+theme.White, " "+t.Arrow+" "+canvas.Fit(open, inner-2))
+			c.Put(top+2, left+2, t.BgSel+theme.White, " "+t.Arrow+" "+canvas.Fit(summary, inner-2))
 		} else {
-			c.Put(top+2, left+2, t.Primary, t.Bullet+" "+canvas.Fit(idle, inner-2))
+			c.Put(top+2, left+2, t.Primary, t.Bullet+" "+canvas.Fit(summary, inner-2))
 		}
-		for i, l := range lines {
-			c.Put(top+4+i, left+2, l.Style, canvas.Fit(l.Text, inner))
+		for i, s := range l {
+			c.Put(top+4+i, left+2, s.Style, canvas.Fit(s.Text, inner))
 		}
 	}
-	card(4, 0, 0, "[1] DATA TRANSFER & HOSTING", "OPEN DATA & HOSTING DESK", "Connect / Host / Download / Stream",
-		[3]seg{{Style: theme.Text, Text: "• Passphrase-Sealed .v512 Files"}, {Style: theme.Text, Text: "• Postgres Catalog over SSH Tunnel"}, {Style: t.Alt, Text: "• Push SSH Key & Seal .v512"}})
-	card(4, rightX, 1, "[2] REMOTE CONTROL", "OPEN REMOTE TERMINAL DESK", "Encrypted Remote Shell & tmux",
-		[3]seg{{Style: theme.Text, Text: "• Multiplexed ChaCha20 + Ed25519"}, {Style: theme.Text, Text: "• Host Approval Gate & Queue"}, {Style: t.Alt, Text: "• Zero Agent-Forwarding & Audit"}})
+	mainH := 9
+	card(4, 0, mainH, 0, "[1] SEND OR RECEIVE FILES", "Start or join a session",
+		[3]seg{{Style: theme.Text, Text: "• Send to a nearby device"}, {Style: theme.Text, Text: "• Join with a one-time code"}, {Style: t.Alt, Text: "• Both sides OK every file"}})
+	card(4, rightX, mainH, 1, "[2] LOCK OR UNLOCK A FILE", "Passphrase-lock any file",
+		[3]seg{{Style: theme.Text, Text: "• Safe to send by any route"}, {Style: theme.Text, Text: "• Unlock files sent to you"}, {Style: t.Alt, Text: "• Update old locked files"}})
 
 	sysTop := 4 + mainH + 1
 	sysH := m.sysH(lines)
-	sysCard := func(left, idx int, title, open, idle string, l [3]seg) {
-		c.Box(sysTop, left, colW, sysH, title, border(idx), t.Accent)
-		if sel == idx {
-			c.Put(sysTop+2, left+2, t.BgSel+theme.White, " "+t.Arrow+" "+canvas.Fit(open, inner-2))
-		} else {
-			c.Put(sysTop+2, left+2, t.Primary, t.Bullet+" "+canvas.Fit(idle, inner-2))
-		}
-		for i, s := range l {
-			c.Put(sysTop+4+i, left+2, s.Style, canvas.Fit(s.Text, inner))
-		}
-	}
-	sysCard(0, 2, "[3] SECURITY DESK", "OPEN SECURITY COMMAND DESK", "Full SOC / NOC Monitoring",
-		[3]seg{{Style: theme.Text, Text: "• Traffic, Ports, Postgres & CPU"}, {Style: theme.Text, Text: "• Re-seal .v512 / New Ed25519"}, {Style: theme.Err, Text: "• Close / Ban / Block / Report"}})
-	sysCard(rightX, 3, "[4] SETTINGS & PROFILE", "OPEN SETTINGS & PROFILE", "Customize Appearance & Identity",
+	card(sysTop, 0, sysH, 2, "[3] REMOTE CONTROL", "Help or get help",
+		[3]seg{{Style: theme.Text, Text: "• Get help on this device"}, {Style: theme.Text, Text: "• Help a device that agrees"}, {Style: theme.Warn, Text: "• Press ! anytime to stop"}})
+	card(sysTop, rightX, sysH, 3, "[4] SETTINGS", "Everything else",
 		[3]seg{
-			{Style: theme.Text, Text: "• Theme: " + e.S.Theme + " | Glyphs: " + e.S.FontStyle},
-			{Style: theme.Text, Text: "• User: " + e.S.Username + " | DB: " + e.S.PGUser},
-			{Style: theme.Muted, Text: "• Lock: " + idleText(e.S.IdleLockMinutes) + " | Gate: " + onOff(e.S.RequireApproval) + " | v" + core.Version}})
+			{Style: theme.Text, Text: "• My computers & safety"},
+			{Style: theme.Text, Text: "• Locks after " + idleText(e.S.IdleLockMinutes)},
+			{Style: theme.Muted, Text: "• Version " + core.Version}})
 
 	if sysTop+sysH <= lines-3 {
-		if e.Door.Active() {
-			drawHintLine(c, lines-3, "A door session is open. Press d to see it.")
-		} else if e.Tunnel.Target != "" {
-			drawHintLine(c, lines-3, "Connected. Open box 1 for files or 2 for a command line.")
-		} else {
-			drawHintLine(c, lines-3, "First time: press p, then c. Press ? to learn more.")
+		switch {
+		case e.Door.Active():
+			drawHintLine(c, lines-3, "A session is open. Press d to see it.")
+		case e.Tunnel.Target != "":
+			drawHintLine(c, lines-3, "Connected. Its files are in Settings › My computers.")
+		default:
+			drawHintLine(c, lines-3, "New here? Press 1 to share a file, or ? for a short guide.")
 		}
 	}
 	if cols >= 72 {
-		drawKeyBar(c, lines-2, "c", "Connect", "p", "Push Key", "k", ".v512", "d", "Doors", "1-4", "Desk", "q", "Lock")
+		drawKeyBar(c, lines-2, "1-4", "Open", "↑↓←→", "Move", "Enter", "Open", "?", "Help", "q", "Lock & quit")
 	} else {
-		drawKeyBar(c, lines-2, "c", "Connect", "p", "Push Key", "k", ".v512", "d", "Doors", "q", "Lock")
+		drawKeyBar(c, lines-2, "1-4", "Open", "Enter", "Open", "?", "Help", "q", "Lock & quit")
 	}
 	drawStatus(c, m.status)
 }
@@ -292,134 +193,6 @@ func (m *Model) sysH(lines int) int {
 		h = 7
 	}
 	return h
-}
-
-// header box shared by the desks: title box rows 0..3 (4 high).
-func (m *Model) renderData(c *canvas.Canvas) {
-	e, t := m.env, m.env.Theme()
-	cols, lines := c.Cols, c.Rows
-	pg := m.pgState()
-	tun := tunnelLabel(e, "Disconnected")
-	if e.Tunnel.Target != "" && e.Tunnel.SSHPort != "" && e.Tunnel.SSHPort != "22" {
-		tun += " (:" + e.Tunnel.SSHPort + ")"
-	}
-	c.Box(0, 0, cols, 4, "◈ DATA TRANSFER & POSTGRES HOSTING DESK", t.Border, t.Accent)
-	c.PutSegs(1, 3,
-		seg{Text: "Host: "}, seg{Style: t.Alt, Text: canvas.Fit(tun, 26)},
-		seg{Text: " │ Postgres: "}, seg{Style: pgColor(pg), Text: fmt.Sprintf("%-12s", pg)},
-		seg{Text: " │ Alerts: "}, seg{Style: alertColor(m.alerts()), Text: fmt.Sprint(m.alerts())})
-	c.PutSegs(2, 3,
-		seg{Text: "Encryption: "}, seg{Style: t.Primary, Text: "Passphrase .v512 (XChaCha20)"},
-		seg{Text: " │ DB: "}, seg{Style: theme.Muted, Text: e.S.PGUser + "/" + e.S.PGName})
-
-	midH := lines - 7
-	leftW := cols * 60 / 100
-	rightW := cols - leftW - 1
-	c.Box(4, 0, leftW, midH, "TRANSFER & PAIRING OPERATIONS", t.Border, t.Accent)
-	step := 2
-	if midH-2 < len(dataDesk.items)*2 {
-		step = 1
-	}
-	drawMenu(c, t, dataDesk.items, m.dataSel, 5, 2, leftW-7, step, 4+midH-1)
-
-	c.Box(4, leftW+1, rightW, midH, "LIVE CONNECTION WATCH", t.Alt, t.Accent)
-	rc := leftW + 3
-	ri := rightW - 4
-	c.Put(6, rc, t.Accent, "ControlMaster Socket:")
-	if e.Tunnel.Sock != "" {
-		c.Put(7, rc, theme.OK, canvas.Fit("MULTIPLEXED ACTIVE", ri))
-	} else {
-		c.Put(7, rc, theme.Muted, "Standby (Not connected)")
-	}
-	c.Put(9, rc, t.Accent, "Port & Intruder Guard:")
-	exposed := "SAFE (Loopback)"
-	if m.st.PGExposed {
-		exposed = "EXPOSED 0.0.0.0!"
-	}
-	c.PutSegs(10, rc, seg{Text: "DB Bind: "}, seg{Style: pick(strings.HasPrefix(exposed, "SAFE"), theme.OK, theme.Err), Text: canvas.Fit(exposed, ri-9)})
-	c.Put(12, rc, t.Accent, "Recent Security Events:")
-	row := 13
-	for _, l := range e.Log.Tail(5) {
-		if row >= 4+midH-1 {
-			break
-		}
-		c.Put(row, rc, theme.Muted, canvas.Fit(l, ri))
-		row++
-	}
-	drawHintLine(c, lines-3, dataDesk.hints[m.dataSel])
-	drawKeyBar(c, lines-2, "↑/↓", "Select", "Enter", "Execute", "b", "Back", "?", "Help")
-	drawStatus(c, m.status)
-}
-
-func (m *Model) renderRemote(c *canvas.Canvas) {
-	e, t := m.env, m.env.Theme()
-	cols, lines := c.Cols, c.Rows
-	target := e.Tunnel.Target
-	if target == "" {
-		target = "Prompt on Launch"
-	}
-	c.Box(0, 0, cols, 4, "◈ REMOTE TERMINAL CONTROL DESK", t.Border, t.Accent)
-	c.PutSegs(1, 3,
-		seg{Text: "Target Node: "}, seg{Style: t.Alt, Text: fmt.Sprintf("%-22s", target)},
-		seg{Text: " │ Approval Gate: "}, seg{Style: pick(e.S.RequireApproval, theme.Warn, theme.OK), Text: fmt.Sprintf("%-10s", pick(e.S.RequireApproval, "ENFORCED", "DIRECT"))})
-	c.PutSegs(2, 3,
-		seg{Text: "Agent Lock: "}, seg{Style: t.Primary, Text: "ForwardAgent=no"},
-		seg{Text: " │ Socket: "}, seg{Style: t.Alt, Text: pick(e.Tunnel.Sock != "", "Multiplexed", "Direct")},
-		seg{Text: " │ Alerts: "}, seg{Style: alertColor(m.alerts()), Text: fmt.Sprint(m.alerts())})
-	midH := lines - 7
-	c.Box(4, 0, cols, midH, "REMOTE CONTROL OPERATIONS", t.Border, t.Accent)
-	drawMenu(c, t, remoteDesk.items, m.remoteSel, 6, 3, cols-9, 2, 0)
-	drawHintLine(c, lines-3, remoteDesk.hints[m.remoteSel])
-	drawKeyBar(c, lines-2, "↑/↓", "Select", "Enter", "Launch", "b", "Back", "?", "Help")
-	drawStatus(c, m.status)
-}
-
-func (m *Model) renderSecurity(c *canvas.Canvas) {
-	e, t := m.env, m.env.Theme()
-	cols, lines := c.Cols, c.Rows
-	pg := m.pgState()
-	c.Box(0, 0, cols, 4, "⛨ SECURITY COMMAND DESK (SOC / NOC)", t.Border, t.Accent)
-	c.PutSegs(1, 3,
-		seg{Text: "Door 1: "}, seg{Style: t.Accent, Text: fmt.Sprintf("%-18s", "OPEN (Argon2id)")},
-		seg{Text: " │ SSH FP: "}, seg{Style: t.Alt, Text: canvas.Fit(e.SSHFingerprint(), 24)})
-	c.PutSegs(2, 3,
-		seg{Text: "Postgres: "}, seg{Style: pgColor(pg), Text: fmt.Sprintf("%-12s", pg)},
-		seg{Text: " │ Intrusion Alerts: "}, seg{Style: alertColor(m.alerts()), Text: fmt.Sprint(m.alerts())},
-		seg{Text: " │ Lock: "}, seg{Style: t.Primary, Text: idleText(e.S.IdleLockMinutes)})
-	midH := lines - 7
-	c.Box(4, 0, cols, midH, "SECURITY & CRYPTO CONTROLS", t.Border, t.Accent)
-	step := 2
-	if midH-2 < len(securityDesk.items)*2 {
-		step = 1
-	}
-	drawMenu(c, t, securityDesk.items, m.secSel, 5, 3, cols-9, step, 4+midH-1)
-	drawHintLine(c, lines-3, securityDesk.hints[m.secSel])
-	drawKeyBar(c, lines-2, "↑/↓", "Select", "Enter", "Inspect/Execute", "b", "Back", "?", "Help")
-	drawStatus(c, m.status)
-}
-
-func (m *Model) renderSettings(c *canvas.Canvas) {
-	e, t := m.env, m.env.Theme()
-	cols, lines := c.Cols, c.Rows
-	c.Box(0, 0, cols, 5, "⚙ SETTINGS & OPERATOR PROFILE", t.Border, t.Accent)
-	c.PutSegs(1, 3, seg{Style: t.Primary, Text: e.S.Avatar}, seg{Text: "  "}, seg{Style: theme.White, Text: e.S.Username},
-		seg{Text: " @ "}, seg{Style: t.Alt, Text: e.S.Device})
-	c.PutSegs(2, 3, seg{Style: theme.Muted, Text: "Bio:"}, seg{Text: " "}, seg{Style: theme.Text, Text: canvas.Fit(e.S.Bio, cols-12)})
-	c.PutSegs(3, 3,
-		seg{Style: theme.Muted, Text: "Theme:"}, seg{Text: fmt.Sprintf(" %-9s │ ", e.S.Theme)},
-		seg{Style: theme.Muted, Text: "DB:"}, seg{Text: " " + e.S.PGUser + "/" + e.S.PGName + " │ "},
-		seg{Style: theme.Muted, Text: "Lock:"}, seg{Text: " "}, seg{Style: pick(e.S.IdleLockMinutes > 0, theme.OK, theme.Warn), Text: idleText(e.S.IdleLockMinutes)},
-		seg{Text: " │ "}, seg{Style: theme.Muted, Text: "Gate:"}, seg{Text: " "}, seg{Style: pick(e.S.RequireApproval, theme.Warn, theme.OK), Text: onOff(e.S.RequireApproval)})
-	midH := lines - 8
-	c.Box(5, 0, cols, midH, "CUSTOMIZATION & PREFERENCES", t.Border, t.Accent)
-	step := 2
-	if midH-2 < len(settingsDesk.items)*2 {
-		step = 1
-	}
-	drawMenu(c, t, settingsDesk.items, m.setSel, 6, 3, cols-9, step, 5+midH-1)
-	drawHintLine(c, lines-3, settingsDesk.hints[m.setSel])
-	drawKeyBar(c, lines-2, "↑/↓", "Select", "Enter", "Modify", "b", "Save & Back", "?", "Help")
-	drawStatus(c, m.status)
 }
 
 // renderAuth is Door 1: the bash auth_gate screen, now asking for the
@@ -494,7 +267,7 @@ func (m *Model) renderAuth(c *canvas.Canvas) {
 			}
 			c.Put(top+5+i, x, pick(strings.HasPrefix(l, "!"), theme.Warn, theme.Text), canvas.Fit(l, hw))
 		}
-		c.Put(top+16, x, t.Alt, "Press Enter to open the dashboard...")
+		c.Put(top+16, x, t.Alt, "Press Enter to open ssh-vault...")
 	case authNoVaultDry:
 		c.Put(top+5, x, theme.Warn, "Dry run: this device has no vault yet.")
 		drawHintAt(c, top+7, x, hw, "Start ssh-vault without --dry-run to set up Door 1.")
@@ -513,18 +286,18 @@ func (m *Model) renderAuth(c *canvas.Canvas) {
 		}
 		input(top+5, "Enter your passphrase:")
 		drawHintAt(c, top+12, x, hw, "5 wrong in a row locks ssh-vault for 15 minutes.")
-		drawHintAt(c, top+13, x, hw, "Esc quits. On the dashboard, press ? for help.")
+		drawHintAt(c, top+13, x, hw, "Esc quits. Inside, press ? on any screen for help.")
 	}
 	if a.msg != "" && a.mode != authMigrated {
 		c.Put(top+11, x, theme.Err, canvas.Fit(a.msg, hw))
 	}
 }
 
-// renderTraffic is the live traffic monitor (security desk item 3).
+// renderTraffic is the live network speed screen (Settings › Safety › Check).
 func (m *Model) renderTraffic(c *canvas.Canvas) {
 	t := m.env.Theme()
-	c.PutSegs(0, 0, seg{Style: t.Alt, Text: "◈ LIVE NETWORK TRAFFIC MONITOR"}, seg{Text: " "}, seg{Style: theme.Muted, Text: "(Press [q] to exit)"})
-	c.Put(2, 0, "", fmt.Sprintf("  %-14s %-14s %-14s %s", "INTERFACE", "RX KB/s", "TX KB/s", "TOTAL MB"))
+	c.PutSegs(0, 0, seg{Style: t.Alt, Text: "◈ NETWORK SPEED, LIVE"}, seg{Text: " "}, seg{Style: theme.Muted, Text: "(press q to go back)"})
+	c.Put(2, 0, "", fmt.Sprintf("  %-14s %-14s %-14s %s", "CONNECTION", "IN KB/s", "OUT KB/s", "TOTAL MB"))
 	for i, r := range m.traffic.rows {
 		c.PutSegs(3+i, 0,
 			seg{Text: fmt.Sprintf("  %-14s ", r.name)},

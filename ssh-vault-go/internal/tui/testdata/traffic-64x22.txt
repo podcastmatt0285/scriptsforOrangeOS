@@ -1,6 +1,6 @@
-◈ LIVE NETWORK TRAFFIC MONITOR (Press [q] to exit)
+◈ NETWORK SPEED, LIVE (press q to go back)
 
-  INTERFACE      RX KB/s        TX KB/s        TOTAL MB
+  CONNECTION     IN KB/s        OUT KB/s       TOTAL MB
   wlan0                  12 KB/s          3 KB/s      841 MB
   lo                      0 KB/s          0 KB/s        2 MB
 

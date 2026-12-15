@@ -391,7 +391,7 @@ func (e *Env) OpenHostSession(mode string) error {
 	if e.DoorStore != nil {
 		store = e.DoorStore
 	} else if e.S.PGURL == "" {
-		return errors.New("set this host's local Postgres URI in Settings first; hole 2 lives there")
+		return errors.New("this device needs its own database to start a session: set it in Settings › My computers › Database login › Database on this device")
 	}
 	e.CloseSession("replaced by a new session") // an ended one, if any
 	d := &Door{mode: mode}

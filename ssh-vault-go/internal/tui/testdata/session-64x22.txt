@@ -1,21 +1,21 @@
-╭─ ⇄ DOORS: SESSIONS ON THIS NETWORK ─────────────────────────╮
-│  Role: NONE     │ Mode: —              │ Device: pixel       │
-│  Keys: 3 holes, new keys per packet │ Inside: OpenSSH        │
+╭─ ⇄ SEND OR RECEIVE FILES ───────────────────────────────────╮
+│  You: not in one │ Kind: —              │ Device: pixel      │
+│  Protection: 3 keys, changed as you go │ Nothing kept after it
 ╰──────────────────────────────────────────────────────────────╯
-╭─ SESSION ────────────────────────╮  ╭─ TRANSFERS & EVENTS ──╮
+╭─ THIS SESSION ───────────────────╮  ╭─ WHAT'S HAPPENING ────╮
 │                                   │ │                        │
-│ o  Host a file transfer sessio... │ │ Nothing yet.           │
-│    Others join with a code you... │ │                        │
+│ o  Start a session on this device │ │ Nothing yet.           │
+│    You make a one-time code fo... │ │                        │
 │                                   │ │                        │
-│ j  Join a host with its one-ti... │ │                        │
-│    Same network only, for now.    │ │                        │
+│ j  Join a session with a code     │ │                        │
+│    The host gives you an addre... │ │                        │
 │                                   │ │                        │
-│ r  Host a remote control sessi... │ │                        │
-│    A client that agrees lets y... │ │                        │
+│ Both devices must be on the sa... │ │                        │
+│ network. Remote control: home ... │ │                        │
 │                                   │ │                        │
 │                                   │ │                        │
 │                                   │ │                        │
 │                                   │ │                        │
 ╰───────────────────────────────────╯ ╰────────────────────────╯
- Tip: A session lasts until it is closed. Keys never outlive...
-  o  Host   r  Remote   j  Join   b  Back   ?  Help
+ Tip: A session lasts until it's closed. Nothing about it is...
+  o  Start   j  Join   b  Back   ?  Help

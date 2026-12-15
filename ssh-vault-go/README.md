@@ -1,30 +1,69 @@
 # ssh-vault
 
-> **A locked, full-screen terminal dashboard for moving files and working between your own devices.**
+> **Send files between your own devices, lock files with a passphrase, and help someone on their device, all privately.**
 >
-> `ssh-vault` opens behind one passphrase. Inside, it gives you a classic SSH dashboard (Postgres tunnel, key push, host catalog, remote shell) and **Doors**: short-lived sessions between devices on the same network that go through a silent gate and a three-hole door, change their keys as data flows, and keep nothing once they close.
+> ssh-vault is a full-screen program that runs in a terminal (the text window on Linux, or the Termux app on Android). It opens behind one passphrase. Everything it sends between devices is encrypted, and nothing about a session is kept once it ends.
 
-This README is written in layers. Read as far as you need:
+This guide is written in layers. Read as far as you need:
 
-1. [What it is and quick start](#1-what-it-is-and-quick-start): install it and open it for the first time.
-2. [Everyday use](#2-everyday-use): every key, desk and Door.
-3. [Security model](#3-security-model): what protects what, and the honest limits.
-4. [Internals for developers](#4-internals-for-developers): code layout, build, tests, releases and migration.
+1. [Start here](#1-start-here): what ssh-vault is, the words it uses, how to install it and open it.
+2. [How to do things](#2-how-to-do-things): step-by-step guides, why each safety step is there, and what to do when something goes wrong.
+3. [Every screen and key](#3-every-screen-and-key): the full menu map and every key, for reference.
+4. [Security model](#4-security-model): what protects what, and the honest limits.
+5. [Internals for developers](#5-internals-for-developers): code layout, build, tests, releases and migration.
+
+> **Tested so far:** the whole program has been tested on one Linux machine, with both ends of every session on that same machine. It has **not yet been tried** on Termux, on a real phone, between two real devices over Wi-Fi, on the ARM builds, through a real `sshd` inside a session, with shells other than bash, or with tmux on Termux. Treat those as untested until they have been.
 
 ---
 
-## 1. What it is and quick start
+## 1. Start here
 
-### At a glance
+### What ssh-vault does
 
-| Part | What it does |
+| On the home screen | What it's for |
 | --- | --- |
-| **Door 1** | One passphrase opens a sealed vault that holds every private setting, key, password and log. Nothing private is readable while ssh-vault is locked. |
-| **Doors** (`d`) | Sessions between devices on the same network: file and folder transfers in both directions, sealed links between clients, and remote control of a client that agrees. |
-| **Classic desks** (`1`-`4`) | The dashboard from the bash version: a Postgres tunnel over SSH, SSH key push, a host catalog with downloads and streaming, remote shell and tmux, a security desk and settings. |
-| **`.v512` files** (`k`) | Files sealed with a passphrase you choose, safe to pass around by any route. |
+| **1 Send or receive files** | Share files and folders with a phone, tablet or computer on the same Wi-Fi. Both people agree to every file. |
+| **2 Lock or unlock a file** | Put a passphrase on one file, so it's safe to send by email, chat or USB stick. |
+| **3 Remote Control** | Help someone on their device, or let someone help you on yours, after you say yes. |
+| **4 Settings** | Everything else: logging in to your own computers, safety checks, colors, your name, your passphrase. |
 
-ssh-vault is one Go program with no libraries to install. It is released for three kinds of machine:
+### Words you'll see
+
+| Word | What it means |
+| --- | --- |
+| **Passphrase** | A long password, best made of a few random words. One opens ssh-vault itself; each locked file has its own. |
+| **Encrypted** | Scrambled so that only someone with the right key can read it. |
+| **Session** | A short-lived connection between devices for sharing files or remote control. It ends when someone closes it, and nothing about it is kept. |
+| **Host** | The device that starts a session. It makes the codes. |
+| **Guest** | A device that joins a session with a code. (The security section below calls it the *client*.) |
+| **One-time code** | 20 letters and numbers, like `7KQ2-9XWM-4TPA-HC3R-YB6N`, that let one person join once, within a few minutes. |
+| **Check words** | Three words both screens show when someone joins. If they match, nobody is in the middle. |
+| **Safety words** | Five words two guests compare before they send to each other privately. |
+| **Private link** | A link between two guests, carried by the host, that the host can't read. |
+| **Address** | Where to find a device on the network, like `192.168.1.5:41234`. The part after `:` is the *port*. |
+| **IP address** | The number a device has on a network, like `192.168.1.5`. |
+| **`.v512` file** | A file locked with a passphrase by ssh-vault. |
+| **Command line** | Typing commands to a device instead of tapping or clicking. Also called a *shell*. |
+| **SSH** | The standard way to log in to another computer's command line over a network. |
+| **Login key** | A file on this device that lets it log in with SSH without typing a password each time. |
+| **Database (Postgres)** | PostgreSQL, a database program. ssh-vault keeps part of each session's key in it, on the device that starts the session. |
+| **tmux** | A program that keeps a command line running after you leave it. |
+| **Termux** | An Android app that gives you a Linux terminal. ssh-vault runs inside it on a phone. |
+
+### What you need
+
+| Need | Why | Termux | Debian / Ubuntu |
+| --- | --- | --- | --- |
+| `manage-scripts` and the OrangeOS store | installs and starts ssh-vault | see the main [README](../README.md#for-termux) | see the main [README](../README.md#install-from-a-deb-release) |
+| PostgreSQL | **only on the device that starts sessions** (the host), and for the file list in My computers | `pkg install postgresql` | `sudo apt install postgresql` |
+| OpenSSH client (`ssh`, `scp`, `ssh-copy-id`) | Settings › My computers, and a guest's `h`, `g` and `p` keys | `pkg install openssh` | `sudo apt install openssh-client` |
+| OpenSSH server (`sshd`) | only on a device that others log in to with SSH | `pkg install openssh`, then `sshd` | `sudo apt install openssh-server` |
+| `tmux` | only for a command line that keeps running | `pkg install tmux` | `sudo apt install tmux` |
+| `mpv`, `ffplay` or `vlc` | only to play music or video from one of your computers | any one | any one |
+
+No root (administrator) access is needed for sessions or remote control.
+
+ssh-vault is one program with nothing else to install. There are three builds, and the store picks the right one for you:
 
 | Release file | Runs on |
 | --- | --- |
@@ -32,199 +71,288 @@ ssh-vault is one Go program with no libraries to install. It is released for thr
 | `ssh-vault-linux-x86_64` | Linux on Intel or AMD PCs |
 | `ssh-vault-linux-arm64` | ARM Linux, such as an ARM Chromebook or a 64-bit Raspberry Pi system |
 
-> **Tested so far:** the whole program has been tested on one Linux machine, with both ends of every Door on that same machine (loopback), with tmux and Postgres 16. It has **not yet been tried** on Termux, on a real phone, between two real devices over Wi-Fi, on the ARM builds, through a real `sshd` inside a Door, with shells other than bash, or with tmux on Termux. Treat those as untested until they have been.
-
-### What you need
-
-| Need | Why | Termux | Debian / Ubuntu |
-| --- | --- | --- | --- |
-| `manage-scripts` and the OrangeOS store | installs and launches ssh-vault | see the main [README](../README.md#for-termux) | see the main [README](../README.md#install-from-a-deb-release) |
-| OpenSSH client (`ssh`, `scp`, `ssh-copy-id`) | the classic desks, and the shell, Postgres and key push inside a Door | `pkg install openssh` | `sudo apt install openssh-client` |
-| OpenSSH server (`sshd`) | only on a device other devices log in to | `pkg install openssh`, then `sshd` | `sudo apt install openssh-server` |
-| PostgreSQL | only on a host: the host catalog, and hole 2 of every Door it hosts | `pkg install postgresql` | `sudo apt install postgresql` |
-| `tmux` | only for tmux sessions | `pkg install tmux` | `sudo apt install tmux` |
-| `mpv`, `ffplay` or `vlc` | only for Stream Media | any one | any one |
-
-No root is needed for anything in Doors. `psql`, `openssl`, `gpg`, `base32` and `python3`, which the bash version used, are no longer needed (`gpg` only to open one old kind of bash `.v512` file, see [Migration](#migration-from-the-bash-version-02x)).
-
 ### Install
 
 1. Install `manage-scripts`, which brings the store with it. On Termux, use the one-line install in the main [README](../README.md#for-termux).
-2. Run `manage-scripts`, choose **store**, move to **ssh-vault** and press **Enter** to download and install it.
-3. The store works out your kind of machine, downloads only the matching program and installs it as `ssh-vault`. A machine that isn't one of the three above gets a message that there is no build for it.
+2. Run `manage-scripts`, choose **store**, move to **ssh-vault** and press **Enter**.
+3. The store works out your kind of machine, downloads only the matching build and installs it as `ssh-vault`. A machine that isn't one of the three above gets a message that there is no build for it.
 4. ssh-vault now shows in the `manage-scripts` dashboard. Start it from there.
 
-ssh-vault only runs when `manage-scripts` starts it (it checks `MANAGE_SCRIPTS_ACTIVE=1`). The exceptions are `ssh-vault v512 …` and `ssh-vault --manifest`, which run anywhere.
+ssh-vault only runs when `manage-scripts` starts it. The exceptions are `ssh-vault v512 …` and `ssh-vault --manifest`, which run anywhere.
 
-### First run
+### The first time you open it
 
-1. **Choose your Door 1 passphrase** (at least 8 characters), then type it again. This passphrase seals everything private on this device. **There is no way to recover it**: if you forget it, the vault can't be opened and you start again.
-2. If ssh-vault finds files from the bash version, it asks first:
-   - `m` **Migrate my vault** moves them into the new sealed vault (see [Migration](#migration-from-the-bash-version-02x)).
-   - `n` **Start fresh** leaves the old files where they are.
-3. The dashboard opens. Press `?` on any screen for a plain-language help page.
+1. **Choose your passphrase** (at least 8 characters) and type it again. It protects everything ssh-vault keeps on this device. **There is no way to recover it**: if you forget it, ssh-vault can't open its saved settings and you start again.
+2. If ssh-vault finds files from the old bash version, it asks first: `m` **Migrate my vault** brings them in (see [Migration](#migration-from-the-bash-version-02x)), `n` **Start fresh** leaves them where they are.
+3. The home screen opens. **Press `?` on any screen for a short guide to that screen.**
 
-Each time after that, ssh-vault asks for the passphrase. A wrong one makes you wait (1 second, doubling up to 30), and 5 wrong in a row lock Door 1 for 15 minutes, even across restarts. `q` locks and quits. ssh-vault also locks by itself after 15 idle minutes (change this in Settings).
+After that, ssh-vault asks for the passphrase each time. A wrong one makes you wait a little longer each time (1 second, doubling up to 30), and 5 wrong in a row lock it for 15 minutes, even if you restart it. `q` locks and quits. It also locks by itself after 15 minutes of no use; change that in **Settings › Passphrase & auto-lock**.
 
-### Command-line options
-
-```text
-ssh-vault --dry-run    (-n)  show what would happen, change nothing
-ssh-vault --status     (-s)  print operator, Door 1 state, SSH key, crypto and alerts, then exit
-ssh-vault --version    (-v)
-ssh-vault --help       (-h)
-ssh-vault v512 seal <file>   seal a file to <file>.v512 with a passphrase
-ssh-vault v512 open <file>   open a .v512 file (never overwrites an existing file)
-```
-
-`manage-scripts` offers `--dry-run` and `--status` in its run-options screen.
-
----
-
-## 2. Everyday use
-
-Two words used everywhere below:
-
-- **Host**: the device that offers the session. It has the files, Postgres and `sshd`.
-- **Client**: a device that joins a host.
-
-The smallest window ssh-vault draws in is 64 columns by 22 rows. If boxes look broken, switch **Glyphs** to ASCII in Settings.
-
-### The main dashboard
+### Moving around
 
 | Key | Does |
 | --- | --- |
-| `c` | Connect to a host (classic SSH tunnel to its Postgres) |
-| `p` | Push this device's SSH key to a host (once per host) |
-| `k` | `.v512` files: seal, open, re-seal old ones |
-| `d` | **Doors**: sessions on this network |
-| `1` `2` `3` `4` | Data, Remote, Security and Settings desks (or arrow keys and Enter) |
-| `?` | Help for this screen |
-| `q` | Lock and quit |
+| `1`-`9` | open that line (`1`-`4` on the home screen) |
+| arrow keys | move between choices (`j` and `k` also work inside menus) |
+| `Enter` | open what's chosen |
+| `b` or `Esc` | go back one step (`←` too, inside menus) |
+| `?` | a short guide to this screen |
+| `q` | on the home screen: lock and quit. Inside a menu it goes back |
 
-### Doors: sessions on this network
+The smallest window ssh-vault draws in is 64 columns by 22 rows. If boxes look broken, choose **Settings › Look › Symbols** to switch to plain symbols.
 
-Doors is the heart of ssh-vault. A Door session links a host and its clients through the three-hole door described in [section 3](#3-security-model). Every session is **for this run only**: there is no lasting pairing. A session ends when the host closes it or a client leaves, when either app locks or quits, or when a device's network changes. Its keys are wiped then.
+---
 
-Both devices must be on the **same local network**. There is no relay yet, so devices in different places can't reach each other.
+## 2. How to do things
 
-#### Keys on the Doors screen
+### Share a file with a device nearby
 
-| Key | Where | Does |
+Both devices need ssh-vault and the **same Wi-Fi or network**. The device that starts (the host) also needs PostgreSQL set up (see [Troubleshooting](#troubleshooting)).
+
+1. On both devices, open ssh-vault and press **1** (Send or receive files).
+2. **On the device that starts:** press `o` to start a session. The top of the screen shows *Others join at:* and an address, like `192.168.1.5:41234`.
+3. Press `a` and type a name for the other person (only you see it). A one-time code appears.
+4. **Give the other person the address and the code another way**, for example in a text message or by reading it out. The code works once, for 5 minutes.
+5. **On the other device:** press `j`, type the address, then paste or type the code. Dashes, spaces and capitals don't matter.
+6. **Both screens show three check words.** If they are the same, the host presses `y`. If not, press `n` and start again.
+7. Either side presses `s` and types the path of a file or folder (for example `~/Pictures/beach.jpg`).
+8. **Both devices are asked** whether to allow it. Press `y` on both. Received files land in `~/.local/share/ssh-vault/downloads`; nothing already there is overwritten.
+9. When you're done, press `x`. The session ends and its keys are wiped.
+
+### Send a file to someone by email or chat, safely
+
+1. Press **2** (Lock or unlock a file), then **Lock a file**.
+2. Type the path of the file, then choose a passphrase for it. A locked copy ending in `.v512` is saved next to it. The original is not changed.
+3. Send the `.v512` file any way you like.
+4. **Tell the person the passphrase a different way**, for example in a phone call.
+5. They open ssh-vault, press **2**, then **Unlock a file**, and type the path and the passphrase. The original comes back next to the `.v512` file.
+
+From the command line you can also run `ssh-vault v512 seal <file>` and `ssh-vault v512 open <file>`.
+
+### Get help on your device
+
+1. The helper starts a session (next section) and gives you an address and a code another way.
+2. Press **3** (Remote Control), then **Get help on this device**.
+3. Type the address, then the code. Check that the three words match the helper's screen.
+4. Your screen asks whether the helper may control this device. **Nothing happens until you press `y`.**
+5. While they help, a **red bar** shows on every screen, and everything they run is written to your activity log.
+6. **Press `!` on any screen to stop it at once.** It also stops by itself after 15 minutes with no activity, or 8 hours in all.
+
+### Help someone on their device
+
+1. Both devices on the same Wi-Fi. Press **3** (Remote Control), then **Help someone else**. (This device needs PostgreSQL set up, like any host.)
+2. Press `a` to make a code, and give the address and code to the other person another way.
+3. When they join and the words match, press `y`. Then wait: they are asked on their own screen.
+4. Once they say yes: `h` opens their command line (type `exit`, or press `Ctrl-]`, to come back), `t` opens one that keeps running if you leave, `c` runs one command.
+5. `x` ends the session.
+
+Only the device that joins can be controlled. Nobody can take control of the device that started the session.
+
+### Log in to your own computer (classic SSH)
+
+This is for a computer you run yourself, such as a home server, that has `sshd` running.
+
+1. **Settings › My computers › Set up a computer.** Type `user@address`. It asks for the computer's normal password once. If it asks *Are you sure you want to continue connecting*, type `yes`. After this no password is needed.
+2. **Settings › My computers › Connect to a computer.** Type `user@address` and press Enter on each question to keep the suggested answer. This also links to the computer's database.
+3. Now **Command line** and **Files** in the same menu work with that computer.
+4. **Disconnect** when you're done.
+
+### Why each safety step is there
+
+| Step | Why |
+| --- | --- |
+| A passphrase to open ssh-vault | Your saved settings, keys and logs are encrypted with it. A lost or stolen device shows nothing while ssh-vault is locked. |
+| Auto-lock | A device left unlocked on a table locks itself, and any open session ends. |
+| Giving the code another way | Someone who sees only the network traffic never sees the code, so they can't join. |
+| Codes that work once, for minutes | A code that leaks later is already useless. |
+| Three check words | If someone tried to sit between the two devices, the words would differ. |
+| Asking about every file on both sides | Nothing lands on your device, and nothing leaves it, without a yes. |
+| Five safety words on a private link | Compared by voice, not through the host, they show the host isn't reading along. |
+| Keys that change as you go | A key found later opens only a small slice of one session. |
+| Nothing kept after a session | There's no lasting pairing for someone to steal; each session starts fresh. |
+| A silent port | Devices without a code get no answer at all, so a scan of your network doesn't see ssh-vault. |
+| Yes on the helped device, a red bar, and `!` | Remote control can never start or continue without the helped person knowing and agreeing. |
+| A separate passphrase on each locked file | The file is useless without it, so it's safe to send by any route. |
+
+### Troubleshooting
+
+| What you see | What to do |
+| --- | --- |
+| *this device needs its own database to start a session* | Install PostgreSQL on this device and start it, then set it in **Settings › My computers › Database login › Database on this device**. Only the device that starts sessions needs this. |
+| Joining does nothing, or times out | Check both devices are on the same Wi-Fi, and that you typed the whole address including the part after `:`. Guest Wi-Fi networks often stop devices from seeing each other. |
+| The code doesn't work | Codes work once and for 5 minutes (change that in **Settings › Sessions & remote control**). Ask the host to press `a` for a new one. |
+| The check words are different | Press `n`. Someone may be in the middle, or the code went to the wrong person. Make a new code and give it another way. |
+| The session ended by itself | A session ends if either device changes network, locks, or quits, or if the host ends it. Start a new one. |
+| A file didn't arrive | Both sides have to press `y`, within 3 minutes. Look in `~/.local/share/ssh-vault/downloads`. |
+| Boxes and symbols look broken | **Settings › Look › Symbols**, then choose plain. |
+| The screen is cut off | Make the window at least 64 columns wide and 22 rows tall, or turn a phone sideways. |
+| ssh-vault won't start | Start it from `manage-scripts`, not on its own. |
+| It says to wait, or that it's locked | After 5 wrong passphrases it locks for 15 minutes. Wait, then try again. |
+| Unlocking a `.v512` file fails | Check the passphrase. If the file was changed or damaged on the way, unlocking fails on purpose. Files from the old bash version open only on a device that ran **Migrate my vault**. |
+| *Play music or video* doesn't work | Install `mpv`, `ffplay` or `vlc` on this device. Locked `.v512` items can't be played. |
+| Warnings above 0 at the top | See **Settings › Safety & activity**. Usually the database is open to the whole network, or many half-open connections were seen. |
+| You think someone got in | **Settings › Safety & activity › Cut every connection now**, then **Make a new login key**, then set up your computers again. |
+
+---
+
+## 3. Every screen and key
+
+### The menu map
+
+```text
+Home
+├─ 1 Send or receive files            (the session screen; d on home)
+├─ 2 Lock or unlock a file            (k on home)
+│   ├─ Lock a file                    s
+│   ├─ Unlock a file                  o
+│   └─ Update old locked files        r
+├─ 3 Remote Control
+│   ├─ Get help on this device
+│   ├─ Help someone else
+│   └─ Time limits & settings
+└─ 4 Settings
+    ├─ My computers                   (classic SSH)
+    │   ├─ Connect to a computer      c (also on home)
+    │   ├─ Set up a computer          p (also on home)
+    │   ├─ Disconnect
+    │   ├─ Command line ›  Open its command line · One that keeps running · Run one command
+    │   ├─ Files ›         Browse & download · Play music or video · Share a file from here
+    │   ├─ Permission ›    Ask a computer · Answer requests · Approve others first
+    │   ├─ Saved computers & keys
+    │   └─ Database login ›  Login when connected · Database on this device
+    ├─ Safety & activity
+    │   ├─ Cut every connection now
+    │   ├─ Check this device ›  What's connected now · Network speed · Device health · Database health
+    │   ├─ Activity log
+    │   ├─ Write an incident note
+    │   ├─ Block an address
+    │   └─ Make a new login key
+    ├─ Look ›  Colors · Symbols
+    ├─ About you ›  Name & device · Bio & badge
+    ├─ Passphrase & auto-lock ›  Change passphrase · Auto-lock time
+    └─ Sessions & remote control
+```
+
+Every menu shows **ABOUT THIS** on the right: what the chosen line does, in plain words. Letter keys shown beside an item work in that menu.
+
+### Where the old screens went
+
+| In 1.0.1 | Now |
+| --- | --- |
+| `d` Doors | Home **1**, Send or receive files (`d` still works) |
+| `k` .v512 Files | Home **2**, Lock or unlock a file (`k` still works) |
+| `r` on the Doors screen | Home **3**, Remote Control › Help someone else (`r` still works on the session screen) |
+| Desk 1 Data Transfer & Hosting | Settings › My computers, and its Files menu |
+| Desk 2 Remote Control (classic) | Settings › My computers › Command line and Permission; Emergency Revoke is Settings › Safety & activity › Cut every connection now |
+| Desk 3 Security Desk | Settings › Safety & activity, and its Check this device menu |
+| Desk 4 Settings & Profile | Settings › Look, About you, Passphrase & auto-lock, My computers › Database login, Sessions & remote control |
+| Theme, Glyphs | Look › Colors, Symbols |
+| Approval Gate | My computers › Permission › Approve others first |
+| Tunnel Postgres role / Default Local Postgres URI | My computers › Database login |
+| Door Sessions | Sessions & remote control (also Remote Control › Time limits & settings) |
+| Re-sign key | Safety & activity › Make a new login key (now asks y/n first) |
+
+### The session screen
+
+Home **1** opens it for files; home **3** opens it for remote control.
+
+| Key | Who | Does |
 | --- | --- | --- |
-| `o` | host | Open a **file transfer** session |
-| `r` | host | Open a **remote control** session |
-| `a` | host | Add a client: make its one-time code |
-| `j` | client | Join: type the host's `address:port` (or a saved host's number), then paste the code |
+| `o` | anyone | Start a file session on this device (you become the host) |
+| `r` | anyone | Start a remote control session on this device (same as Remote Control › Help someone else) |
+| `j` | anyone | Join a session: type the host's address (or a saved host's number), then the code |
+| `a` | host | Add a person: make their one-time code |
 | `s` | both | Send a file or folder (not in a remote control session) |
-| `d` | host | Drop a client |
-| `l` | client | Open a sealed link to another client |
-| `u` | client | Close a sealed link |
-| `h` | client, file transfer | The host's command line, through OpenSSH inside the Door |
-| `g` | client, file transfer | The host's Postgres, through the Door |
-| `p` | client, file transfer | Push this device's SSH key to the host, through the Door |
-| `h` `t` `c` | host, remote control | A shell, a tmux session, or one command on the client |
-| `x` | both | Close the session (host) or leave it (client). Every key in it is wiped |
+| `d` | host | Remove a person |
+| `l` | guest | Open a private link to another guest |
+| `u` | guest | Close a private link |
+| `h` | guest, files | The host's command line, through OpenSSH inside the session |
+| `g` | guest, files | The host's database, through the session |
+| `p` | guest, files | Set up an SSH login on the host, through the session |
+| `h` `t` `c` | host, remote control | A command line, one that keeps running (tmux), or one command on the guest |
+| `x` | both | End the session (host) or leave it (guest). Every key in it is wiped |
+| `!` | helped guest | End remote control at once, from any screen |
+| `y` / `n` | both | Answer a question shown on screen. No answer in 3 minutes counts as no |
 | `b` / `?` | both | Back / help |
 
-#### Pairing a client
+#### Pairing in detail
 
-1. **Host:** press `o` (file transfer) or `r` (remote control). The screen shows this device's address and gate port. A host needs its own Postgres URI set first (Settings → *Configure Default Local Postgres URI*), because hole 2 lives there.
-2. **Host:** press `a`. ssh-vault makes a **20-character one-time code** for one client, shown in groups like `7KQ2-9XWM-4TPA-HC3R-YB6N`. It works for 5 minutes by default (1 to 15, in Settings) and only once.
-3. **Send the code another way**, for example in a message or by reading it out. Each client gets its own code.
-4. **Client:** press `j`, type the host's `address:port`, and paste the code. Case, dashes and spaces don't matter, and `O`, `I` and `L` are read as `0`, `1` and `1`.
-5. **Both screens show three check words.** The host presses `y` only if the client's screen shows the same three words. No answer in 3 minutes counts as no.
+1. **Host:** start the session. The screen shows this device's address and port. A host needs its own database set first, because part of each session's key lives there.
+2. **Host:** press `a`. ssh-vault makes a **20-character one-time code** for one person, shown in groups like `7KQ2-9XWM-4TPA-HC3R-YB6N`. It works for 5 minutes by default (1 to 15, in Settings › Sessions & remote control) and only once.
+3. **Guest:** press `j`, type the host's `address:port`, and paste the code. Case, dashes and spaces don't matter, and `O`, `I` and `L` are read as `0`, `1` and `1`.
+4. **Both screens show three check words.** The host presses `y` only if the guest's screen shows the same three. No answer in 3 minutes counts as no.
 
-The code also fixes what the session is for: a code made in a file transfer session can't open remote control, and the other way round.
+The code also fixes what the session is for: a code made in a file session can't open remote control, and the other way round.
 
-#### Sending files and folders (Door 2)
+#### Files and folders
 
-- Press `s` on either side and choose what to send. Files and folders go both ways.
-- **Every item is asked about on both devices.** Each side sees whether it is a file or a folder, its size and file count, and presses `y` to allow or `n` to refuse. No answer in 3 minutes counts as no.
+- Files and folders go both ways. Each side sees whether it is a file or a folder, its size and file count, and presses `y` or `n`.
 - Links and special files inside a folder are skipped. A folder can hold up to 200,000 files.
-- The whole item is checked with SHA-512 when it arrives. Received items go to `~/.local/share/ssh-vault/downloads` and never overwrite anything: a name already taken gets ` (2)` added.
+- The whole item is checked with SHA-512 when it arrives. A name already taken gets ` (2)` added.
 
-#### Sealed links between clients
+#### Private links between guests
 
-Two clients in the same session can send each other files so that **the host carries them but can't read them**.
+1. A guest presses `l` and picks the other guest.
+2. The host is asked once whether to carry the link. From then on the host sees only how many bytes pass.
+3. Both guests see **five safety words**. Compare them by voice or another app, **not through the host**, and press `y` only if all five match.
+4. No file moves until both have pressed `y`. Then `s` offers the private link as a destination, and each file is still asked about on both guests.
 
-1. A client presses `l` and picks the other client.
-2. The host's person is asked once whether to carry the link. From then on the host sees only how many bytes pass.
-3. Both clients see **five safety words**. Compare them by voice or another app, **not through the host**, and press `y` only if all five match. If the host tried to sit in the middle, the words would differ.
-4. No file moves until both people have pressed `y`. Then `s` offers the sealed link as a destination, and each file is still asked about on both clients.
+A guest can hold up to 8 links. A link also ends when either guest leaves, the session closes or either app locks.
 
-A client can hold up to 8 links. `u` closes one. A link also ends when either client leaves, the session closes or either app locks.
+#### Remote control
 
-#### Remote control (Door 3)
+- The shell runs as the helped device's own user, in a terminal ssh-vault opens itself, with `SSH_VAULT_REMOTE=1` set. No `sshd` and no root are needed there.
+- Each shell opened and ended, and each command's text, goes in the helped device's security log. Keystrokes inside a shell are not logged.
+- `t` needs tmux installed on the helped device.
+- A remote control session carries nothing else: no file transfers, no private links and no SSH. While the helper works, the helped device's idle lock counts it as activity.
 
-A host can work on a client's command line **only after that client's person says yes**. Nobody can control a host.
+### My computers (classic SSH)
 
-1. **Host:** `r` opens a remote control session, `a` makes a code, and the client joins as above.
-2. **Client:** the screen asks *"Let \<host\> control this device?"* Nothing runs until it says yes (no answer in 3 minutes counts as no).
-3. **Host:** `h` opens a shell, `t` a tmux session (it keeps running after you leave; tmux must be installed on the client), and `c` runs one command. `Ctrl-]` brings you back from a shell.
-4. **Client, while control is on:**
-   - a red bar shows on every screen;
-   - `!` on any screen ends control at once and stops everything the host opened;
-   - each shell opened and ended, and each command's text, goes in the security log (keystrokes inside a shell are not logged);
-   - control ends by itself after 15 idle minutes or 8 hours in all (change both in the client's Settings → Door Sessions).
-
-The shell runs as the client's own user, in a terminal ssh-vault opens itself, with `SSH_VAULT_REMOTE=1` set. No `sshd` and no root are needed on the client. A remote control session carries nothing else: no file transfers, no sealed links and no SSH. While the host works, the client's idle lock counts it as activity.
-
-### The classic desks
-
-These work as in bash v0.2.3, over plain SSH, now behind Door 1. They connect to the host's own `sshd` across the network, outside any Door.
-
-#### 1 · Data Transfer & Hosting
+These connect to a computer's own `sshd` across the network, outside any session, as the bash version did.
 
 | Item | Does |
 | --- | --- |
-| Connect | Opens an SSH tunnel from `127.0.0.1:15432` here to the host's Postgres (same as `c`). The top bar then shows DB: ONLINE |
-| Push Key | One-time setup per host: sends this device's Ed25519 key with `ssh-copy-id` (same as `p`) |
-| .v512 Files | Same as `k` |
-| Host & Publish | Run **on the host**: adds a file, folder or media item to the catalog other devices can download from, sealed as `.v512` if you choose |
-| Browse Catalog | Lists the host's catalog. Type an item's number to download it with `scp` through the tunnel |
-| Stream Media | Plays audio or video from the host (needs `mpv`, `ffplay` or `vlc`; `.v512` items can't be streamed) |
-| Close Tunnel | Disconnects |
+| Connect to a computer | Opens an SSH tunnel from `127.0.0.1:15432` here to the computer's database. The top shows the computer once linked |
+| Set up a computer | Sends this device's Ed25519 login key with `ssh-copy-id` (once per computer) |
+| Disconnect | Closes the tunnel |
+| Command line › | Its command line, a tmux one, or one command |
+| Files › Browse & download | Lists the computer's file list. Type a number to download it with `scp` through the tunnel |
+| Files › Play music or video | Plays from the computer (needs `mpv`, `ffplay` or `vlc`; `.v512` items can't be played) |
+| Files › Share a file from here | Run **on the computer**: adds a file, folder or media item to its list, locked as `.v512` if you choose |
+| Permission › | A request-and-approve queue, used only when the computer turned on **Approve others first** |
+| Saved computers & keys | Computers you've connected to, their pinned keys, and your own key |
+| Database login › | The database user and name Connect uses, and this device's own database address (needed to host a session) |
 
-#### 2 · Remote Control
-
-Remote Shell, a tmux session, Single Command, a request-and-approve queue (used only when the host turned on the **Approval Gate** in Settings), and **Emergency Revoke**, which cuts every tunnel and remote session at once. These log in to the host over SSH and are separate from Door 3.
-
-#### 3 · Security Desk
+### Safety & activity
 
 | Item | Does |
 | --- | --- |
-| Port Inspector | What is listening. `c` closes ssh-vault's tunnels, `k` stops a process by PID |
-| Saved Hosts | Hosts you have connected to, their pinned keys, and your own key |
-| Traffic Gauge | Live network speed (`q` stops it) |
-| Postgres Health | Whether the host's database answers |
-| Device Telemetry | CPU, memory and uptime |
-| .v512 Files / Re-seal Old | See [`.v512` files](#v512-files) |
-| Re-sign / Ban / Report / Logs | Make a new SSH key, block an IP address, write an incident report, read the security log |
+| Cut every connection now | Closes every tunnel and remote session at once |
+| Check this device › What's connected now | What is listening. `c` closes ssh-vault's tunnels, `k` stops a program by its number (PID) |
+| Check this device › Network speed | Live speed per connection (`q` goes back) |
+| Check this device › Device health / Database health | CPU, memory, uptime; whether a database answers |
+| Activity log | The security log and your incident notes |
+| Write an incident note | A note kept, locked, in your vault |
+| Block an address | Uses `sudo ufw`, then `iptables`. If neither works, the address is only written to a local list, which nothing enforces (see [Honest limits](#honest-limits)) |
+| Make a new login key | Asks y/n, then makes a new SSH key. Computers that knew the old one need Set up a computer again |
 
-The alerts count on the dashboard rises when Postgres listens on every network address (`0.0.0.0`), when more than 15 half-open connections are seen, or when an SSH agent that isn't yours is found.
+The warnings count rises when the database listens on every network address (`0.0.0.0`), when more than 15 half-open connections are seen, or when an SSH agent that isn't yours is found.
 
-**Ban** uses `sudo ufw`, then `iptables`. If neither works, the address is only written to a local list, and nothing enforces that list (see [Honest limits](#honest-limits)).
-
-#### 4 · Settings & Profile
+### Settings values
 
 | Item | Range / notes |
 | --- | --- |
-| Theme | orangeos, cyan, matrix, crimson |
-| Glyphs | Nerd Font symbols or plain ASCII |
-| Username / Device, Bio / Avatar | Shown on screen and on new keys |
-| Change Door 1 Passphrase | Re-seals the vault and logs under the new one |
-| Approval Gate | Host only: classic remote clients must ask first |
-| Tunnel Postgres role, database, password | What `c` uses on the host |
-| Configure Default Local Postgres URI | This device's own Postgres. Needed to host a Door |
-| Idle Lock | 1 to 1440 minutes, or never (default 15) |
-| Door Sessions | See below. Can't be changed while a session is open |
+| Look › Colors | orangeos, cyan, matrix, crimson |
+| Look › Symbols | fancy (Nerd Font) or plain |
+| About you | Shown on screen and on new keys |
+| Change passphrase | Re-locks the vault and logs under the new one |
+| Auto-lock time | 1 to 1440 minutes, or never (default 15) |
 
-Door Sessions settings:
+**Sessions & remote control** (can't be changed while a session is open):
 
 | Setting | Range | Default |
 | --- | --- | --- |
-| Gate UDP port | 1024-65535 | picked at random from 20000-59999 the first time |
+| Session (gate) UDP port | 1024-65535 | picked at random from 20000-59999 the first time |
 | Code life (minutes) | 1-15 | 5 |
 | New keys after at least / at most (MiB) | 1-1024 | 8 / 32 |
 | This device's `sshd` port | | 22 (8022 on Termux) |
@@ -232,25 +360,35 @@ Door Sessions settings:
 | Remote control: idle limit (minutes) | 1-1440 | 15 |
 | Remote control: total limit (minutes) | 1-1440 | 480 |
 
-### `.v512` files
+### `.v512` files in detail
 
-A `.v512` file is sealed with **its own passphrase** (at least 8 characters), chosen when you seal it. There is no key to pair: tell the other person the passphrase some other way than the file itself.
+- A `.v512` file is locked with **its own passphrase** (at least 8 characters). There is no key to pair.
+- Unlocking never overwrites an existing file.
+- Old bash-version `.v512` files open only on a device that ran **Migrate my vault**, because they were locked with that device's old keys. **Update old locked files** turns them into new passphrase-locked files and keeps a `.old` copy, which it offers to delete.
 
-- `k` then `s` seals a file, `o` opens one, `r` re-seals old bash-version files.
-- From the shell: `ssh-vault v512 seal <file>` and `ssh-vault v512 open <file>`.
-- Opening never overwrites an existing file.
-- Old bash-version `.v512` files open only on a device that ran **Migrate my vault**, because they were sealed with that device's old keys. **Re-seal Old** turns them into new passphrase-sealed files and keeps a `.old` copy, which it offers to delete.
+### Command-line options
+
+```text
+ssh-vault --dry-run    (-n)  show what would happen, change nothing
+ssh-vault --status     (-s)  print operator, lock state, SSH key, crypto and alerts, then exit
+ssh-vault --version    (-v)
+ssh-vault --help       (-h)
+ssh-vault v512 seal <file>   lock a file to <file>.v512 with a passphrase
+ssh-vault v512 open <file>   unlock a .v512 file (never overwrites an existing file)
+```
+
+`manage-scripts` offers `--dry-run` and `--status` in its run-options screen.
 
 ### Where things are kept
 
 | Path | Holds |
 | --- | --- |
-| `~/.config/ssh-vault/vault.v1` | The sealed vault: settings, saved hosts, SSH key, Postgres passwords, old keys |
-| `~/.config/ssh-vault/profile.json` | **Not sealed**: name, device, theme, glyphs, SSH key fingerprint (shown before unlock) |
+| `~/.config/ssh-vault/vault.v1` | The locked vault: settings, saved computers, SSH key, database passwords, old keys |
+| `~/.config/ssh-vault/profile.json` | **Not locked**: name, device, theme, symbols, SSH key fingerprint (shown before unlock) |
 | `~/.config/ssh-vault/lockout.json` | The wrong-passphrase count, so the lockout survives restarts |
 | `~/.config/ssh-vault/known_hosts` | ssh-vault's own pinned host keys |
-| `~/.config/ssh-vault/blocked_ips.conf` | The local ban list |
-| `~/.local/share/ssh-vault/security.sealed.log`, `incident_reports.sealed.log` | Logs, each line sealed |
+| `~/.config/ssh-vault/blocked_ips.conf` | The local block list |
+| `~/.local/share/ssh-vault/security.sealed.log`, `incident_reports.sealed.log` | Logs, each line locked |
 | `~/.local/share/ssh-vault/downloads/` | Received files |
 | `~/.local/share/ssh-vault/run/` | Working files while unlocked; wiped on every lock |
 
@@ -258,7 +396,7 @@ Both folders follow `XDG_CONFIG_HOME` and `XDG_DATA_HOME`. Folders are created r
 
 ---
 
-## 3. Security model
+## 4. Security model
 
 ### The layers, from the outside in
 
@@ -334,7 +472,7 @@ On a file transfer client, `h`, `g` and `p` run real OpenSSH through the Door to
 
 ### Classic SSH settings
 
-The classic desks use strict SSH options: ChaCha20-Poly1305 or AES-256-GCM, HMAC-SHA2-512-ETM, Curve25519 and sntrup761 key exchange, Ed25519 or RSA-SHA2-512 host keys, ssh-vault's own `known_hosts` with a question on new hosts, no agent or X11 forwarding, only ssh-vault's key, and new SSH keys every 256 MiB or hour.
+Settings › My computers uses strict SSH options: ChaCha20-Poly1305 or AES-256-GCM, HMAC-SHA2-512-ETM, Curve25519 and sntrup761 key exchange, Ed25519 or RSA-SHA2-512 host keys, ssh-vault's own `known_hosts` with a question on new hosts, no agent or X11 forwarding, only ssh-vault's key, and new SSH keys every 256 MiB or hour.
 
 ### What this protects against
 
@@ -360,14 +498,14 @@ The classic desks use strict SSH options: ChaCha20-Poly1305 or AES-256-GCM, HMAC
 - **Only the host starts key changes**, and all channels share one QUIC stream.
 - **Hole 2 in Postgres:** `vault_sessions` is an ordinary table. The row is deleted and the table vacuumed at close, but Postgres' write-ahead log and any backups can still hold the **sealed** seed for a while.
 - **Postgres is needed on every host**, including Termux.
-- **`sshd` is not locked down for you.** For OpenSSH to be reachable only through a Door, set `ListenAddress 127.0.0.1` in the host's `sshd_config` yourself. The classic desks then can't reach that host from other devices, because they connect to `sshd` directly.
+- **`sshd` is not locked down for you.** For OpenSSH to be reachable only through a Door, set `ListenAddress 127.0.0.1` in the host's `sshd_config` yourself. Settings › My computers then can't reach that host from other devices, because they connect to `sshd` directly.
 - **The local ban list is not enforced** by ssh-vault or the gate. Only `ufw` or `iptables` bans block anything.
-- **The classic Approval Gate** depends on the host's Postgres queue.
+- **Approve others first** (My computers › Permission) depends on the computer's Postgres queue.
 - **The migration backup is not encrypted** (see below).
 
 ---
 
-## 4. Internals for developers
+## 5. Internals for developers
 
 ### Code layout
 
@@ -376,7 +514,7 @@ Go 1.26 module `github.com/podcastmatt0285/scriptsForOrangeOS/ssh-vault-go`.
 | Package | Role |
 | --- | --- |
 | `cmd/ssh-vault` | Entry point: flags, the `manage-scripts` check, `--manifest`, `v512 seal/open` |
-| `internal/tui` | Bubble Tea screens: Door 1, desks, wizards, Doors, remote control, help, snapshots |
+| `internal/tui` | Bubble Tea screens: Door 1, home, nested menus (`menu.go`), wizards, sessions, remote control, help, snapshots |
 | `internal/core` | App state (`Env`): unlock, lock, settings, Door sessions (`door.go`), remote control (`control.go`), migration (`migrate.go`) |
 | `internal/door` | The gate, knock and pairing (`code.go`, `pairing.go`, `host.go`, `join.go`), records and holes (`records.go`), the channel mux and key changes (`tunnel.go`), transfers, SSH forwarding (`sshfwd.go`), hole-2 storage (`pgstore.go`), sealed links (`peer.go`), word lists |
 | `internal/rc` | Remote control: the pty server on the client and the controller on the host |
@@ -428,7 +566,7 @@ Run it through `manage-scripts`, or set `MANAGE_SCRIPTS_ACTIVE=1` yourself when 
 go test ./...
 ```
 
-- Screen snapshots for every desk, at 64x22 and 84x26, live in `internal/tui/testdata`. After a deliberate change in how a screen looks, refresh them with `go test ./internal/tui -update`.
+- Screen snapshots for the home screen, the menus and the session screen, at 64x22 and 84x26, live in `internal/tui/testdata`. After a deliberate change in how a screen looks, refresh them with `go test ./internal/tui -update`.
 - Fuzz tests cover everything that reads bytes from another device or a file: the knock, pairing messages, records and tunnel frames, transfer offers and received items, the client-to-client exchange, remote control frames and both `.v512` formats. Their saved inputs run with `go test`. To search for new ones, run one at a time:
 
   ```bash
@@ -467,7 +605,7 @@ go test ./...
 - **The config backup holds the old keys unencrypted.** Once you are happy everything came across, delete `~/.config/ssh-vault.bash-backup` yourself. The app reminds you.
 - If the old TOTP secret is there, `y` shreds it and `n` keeps it in the backup.
 - `known_hosts` and `blocked_ips.conf` stay where they are. Old pairings are not carried over, because Doors keep no pairings.
-- Old `.v512` files open only on a migrated device, which keeps the old keys inside its vault for that. Re-seal them with **Re-seal Old** to free them from those keys. Old files sealed through `gpg` need the `gpg` program to open.
+- Old `.v512` files open only on a migrated device, which keeps the old keys inside its vault for that. Re-lock them with **Update old locked files** to free them from those keys. Old files sealed through `gpg` need the `gpg` program to open.
 
 Known wording bug: the migration screen says "Remove SSH-Vault from your authenticator app" even when there was no TOTP secret to remove.
 
@@ -483,6 +621,7 @@ Known wording bug: the migration screen says "Remove SSH-Vault from your authent
 | 6 | Fuzz tests and fixes: queued refusals with a 2-second close, archive extraction confined to Downloads, a bounded gate memory |
 | 1.0.0 | Released through the store in place of the bash script |
 | 1.0.1 | Three named builds, picked by the store; no launcher |
+| next | Four-item home screen with everything else under Settings, plain-language help pages and this guide |
 
 ---
 

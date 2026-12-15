@@ -1,25 +1,25 @@
-╭─ ⚙ SETTINGS & OPERATOR PROFILE ─────────────────────────────────────────────────╮
-│  [◈]  matt @ pixel                                                               │
-│  Bio: Encrypted node operator                                                    │
-│  Theme: orangeos  │ DB: postgres/orangevault │ Lock: 15 min │ Gate: OFF          │
+╭─ ⚙ SETTINGS ────────────────────────────────────────────────────────────────────╮
+│  Your computers, safety tools, and how ssh-vault looks and locks.                │
+│  Computer: none               │ Session: none │ Warnings: 0                      │
 ╰──────────────────────────────────────────────────────────────────────────────────╯
-╭─ CUSTOMIZATION & PREFERENCES ───────────────────────────────────────────────────╮
-│   ◈ Color Scheme Theme (OrangeOS / Cyan / Matrix / Crimson)                      │
-│   ▸ Font & Glyph Mode (Nerd Unicode / Clean ASCII)                               │
-│   ◈ Edit Username & Device Name                                                  │
-│   ◈ Edit User Profile (Bio & Avatar Badge/Path)                                  │
-│   ◈ Change Door 1 Passphrase                                                     │
-│   ◈ Toggle Remote Control Host Approval Gate                                     │
-│   ◈ Configure Tunnel Postgres Role, Database & Password                          │
-│   ◈ Configure Default Local Postgres URI                                         │
-│   ◈ Idle Lock Timer (Minutes or Never)                                           │
-│   ◈ Door Sessions (Gate Port, Code Time, Key Changes, sshd Port)                 │
-│                                                                                  │
-│                                                                                  │
-│                                                                                  │
-│                                                                                  │
-│                                                                                  │
-│                                                                                  │
-╰──────────────────────────────────────────────────────────────────────────────────╯
- Tip: Use ASCII if you see boxes or ? instead of symbols.
-  ↑/↓  Select   Enter  Modify   b  Save & Back   ?  Help
+╭─ CHOOSE ──────────────────────────────────╮  ╭─ ABOUT THIS ─────────────────────╮
+│ ▸ 1 My computers ›                         │ │                                   │
+│                                            │ │ The classic way to reach          │
+│ ◈ 2 Safety & activity ›                    │ │ computers you own: log in with    │
+│                                            │ │ SSH, download and share files,    │
+│ ◈ 3 Look ›                                 │ │ and use their command line.       │
+│                                            │ │                                   │
+│ ◈ 4 About you ›                            │ │                                   │
+│                                            │ │                                   │
+│ ◈ 5 Passphrase & auto-lock ›               │ │                                   │
+│                                            │ │                                   │
+│ ◈ 6 Sessions & remote control              │ │                                   │
+│                                            │ │                                   │
+│                                            │ │                                   │
+│                                            │ │                                   │
+│                                            │ │                                   │
+│                                            │ │                                   │
+│                                            │ │                                   │
+╰────────────────────────────────────────────╯ ╰───────────────────────────────────╯
+ Tip: Connect to your own computers: files, command line.
+  ↑/↓  Choose   Enter  Open   b  Back   ?  Help

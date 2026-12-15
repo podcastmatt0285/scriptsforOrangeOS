@@ -75,12 +75,22 @@ func TestScreens(t *testing.T) {
 		}},
 		{"main", func(m *Model) { m.scr = scrMain }},
 		{"main-sel3", func(m *Model) { m.scr = scrMain; m.mainSel = 3; m.status = statusLine{} }},
-		{"data", func(m *Model) { m.scr = scrData }},
-		{"remote", func(m *Model) { m.scr = scrRemote; m.remoteSel = 2 }},
-		{"security", func(m *Model) { m.scr = scrSecurity; m.secSel = 6 }},
-		{"settings", func(m *Model) { m.scr = scrSettings; m.setSel = 1 }},
+		{"lock", func(m *Model) { m.openMenu(lockMenu) }},
+		{"remote", func(m *Model) { m.openMenu(remoteMenu); m.menu[0].sel = 1 }},
+		{"settings", func(m *Model) { m.openMenu(settingsMenu) }},
+		{"settings-computers", func(m *Model) {
+			m.openMenu(settingsMenu)
+			m.menu = append(m.menu, menuFrame{node: computersMenu, sel: 1})
+		}},
+		{"settings-safety", func(m *Model) {
+			m.openMenu(settingsMenu)
+			m.menu = append(m.menu, menuFrame{node: safetyMenu, sel: 5})
+		}},
+		{"settings-look", func(m *Model) {
+			m.openMenu(settingsMenu)
+			m.menu = append(m.menu, menuFrame{node: lookMenu})
+		}},
 		{"session", func(m *Model) { m.scr = scrSession }},
-		{"settings-doors", func(m *Model) { m.scr = scrSettings; m.setSel = 9 }},
 		{"traffic", func(m *Model) {
 			m.scr = scrTraffic
 			m.traffic.rows = []trafficRow{{name: "wlan0", rxKB: 12, txKB: 3, totalMB: 841}, {name: "lo", totalMB: 2}}
@@ -116,32 +126,43 @@ func TestScreens(t *testing.T) {
 // may be wider than the terminal.
 func TestFrameFitsTerminal(t *testing.T) {
 	m := fixedModel(t)
-	for _, scr := range []screen{scrAuth, scrMain, scrData, scrRemote, scrSecurity, scrSettings, scrTraffic, scrSession} {
-		m.scr = scr
+	check := func(what string) {
 		for _, size := range [][2]int{{64, 22}, {84, 26}, {120, 40}, {40, 12}} {
 			out := m.Frame(size[0], size[1]).RenderCrop(size[1], size[0])
 			if n := strings.Count(out, "\n") + 1; n > max(size[1], minLines) {
-				t.Errorf("screen %d at %v: %d rows", scr, size, n)
+				t.Errorf("%s at %v: %d rows", what, size, n)
 			}
 		}
 	}
+	for _, scr := range []screen{scrAuth, scrMain, scrTraffic, scrSession} {
+		m.scr = scr
+		check(fmt.Sprint("screen ", scr))
+	}
+	walkMenus(settingsMenu, func(n *menuNode) {
+		m.scr = scrMenu
+		m.menu = []menuFrame{{node: n}}
+		for i := range n.items {
+			m.menu[0].sel = i
+			check(n.title)
+		}
+	})
 }
 
 // Several runes in one key message (fast typing) act like separate keys.
 func TestBurstKeys(t *testing.T) {
 	m := fixedModel(t)
-	m.scr = scrData
+	m.openMenu(settingsMenu)
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("jjj")})
-	if m.dataSel != 3 {
-		t.Fatalf("dataSel = %d, want 3", m.dataSel)
+	if m.menu[0].sel != 3 {
+		t.Fatalf("sel = %d, want 3", m.menu[0].sel)
 	}
 }
 
-func TestBurstBackThenDesk(t *testing.T) {
+func TestBurstBackThenHomeItem(t *testing.T) {
 	m := fixedModel(t)
-	m.scr = scrSettings
+	m.openMenu(settingsMenu)
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("b3")})
-	if m.scr != scrSecurity {
-		t.Fatalf("screen = %d, want security", m.scr)
+	if m.scr != scrMenu || m.topMenu().node != remoteMenu {
+		t.Fatalf("screen = %d, want the Remote Control menu", m.scr)
 	}
 }

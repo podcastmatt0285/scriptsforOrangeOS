@@ -1,21 +1,21 @@
-  ✦ SSH-VAULT CLIENT DASHBOARD   [◈] matt@pixel
-  Door 1: OPEN (lock 15 min)  │  Host: STANDBY [Press c to Conne
-  Bio: Encrypted node operator     │  Security Alerts: 0
+  ✦ SSH-VAULT   [◈] matt@pixel
+  Unlocked (locks after 15 min)  │  Session: none  │  Computer:
+  Bio: Encrypted node operator            │  Warnings: 0
 
-╭─ [1] DATA TRANSFER & HO... ╮   ╭─ [2] REMOTE CONTROL ───────╮
+╭─ [1] SEND OR RECEIVE FILES ╮   ╭─ [2] LOCK OR UNLOCK A FILE ╮
 │                             │  │                             │
-│ ◈ Connect / Host / Downl... │  │ ◈ Encrypted Remote Shell... │
+│ ◈ Start or join a session   │  │ ◈ Passphrase-lock any file  │
 │                             │  │                             │
-│ • Passphrase-Sealed .v51... │  │ • Multiplexed ChaCha20 +... │
-│ • Postgres Catalog over ... │  │ • Host Approval Gate & Q... │
-│ • Push SSH Key & Seal .v512 │  │ • Zero Agent-Forwarding ... │
+│ • Send to a nearby device   │  │ • Safe to send by any route │
+│ • Join with a one-time code │  │ • Unlock files sent to you  │
+│ • Both sides OK every file  │  │ • Update old locked files   │
 │                             │  │                             │
 ╰─────────────────────────────╯  ╰─────────────────────────────╯
 
-╭─ [3] SECURITY DESK ────────╮   ╭─ [4] SETTINGS & PROFILE ───╮
+╭─ [3] REMOTE CONTROL ───────╮   ╭─ [4] SETTINGS ─────────────╮
 │                             │  │                             │
-│ ◈ Full SOC / NOC Monitoring │  │  ▸ OPEN SETTINGS & PROFILE  │
+│ ◈ Help or get help          │  │  ▸ Everything else          │
 │                             │  │                             │
-│ • Traffic, Ports, Postgr... │  │ • Theme: orangeos | Glyp... │
-│ • Re-seal .v512 / New Ed... │  │ • User: matt | DB: postgres │
-╰ c  Connect   p  Push Key   k  .v512   d  Doors   q  LockO...─╯
+│ • Get help on this device   │  │ • My computers & safety     │
+│ • Help a device that agrees │  │ • Locks after 15 min        │
+╰ 1-4  Open   Enter  Open   ?  Help   q  Lock & quit          ─╯

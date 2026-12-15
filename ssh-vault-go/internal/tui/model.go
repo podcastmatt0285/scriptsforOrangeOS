@@ -26,10 +26,7 @@ type screen int
 const (
 	scrAuth screen = iota
 	scrMain
-	scrData
-	scrRemote
-	scrSecurity
-	scrSettings
+	scrMenu // home items 2-4 and everything under Settings (menu.go)
 	scrTraffic
 	scrSession
 )
@@ -107,7 +104,8 @@ type Model struct {
 	env *core.Env
 	scr screen
 
-	mainSel, dataSel, remoteSel, secSel, setSel int
+	mainSel int
+	menu    []menuFrame // open menus, top last
 
 	status  statusLine
 	st      core.Status
@@ -408,34 +406,17 @@ func (m *Model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch m.scr {
 	case scrMain:
 		return m.mainKey(name)
-	case scrData:
-		return m.deskKey(name, &m.dataSel, len(dataDesk.items), "data", m.dataAction)
-	case scrRemote:
-		return m.deskKey(name, &m.remoteSel, len(remoteDesk.items), "remote", m.remoteAction)
-	case scrSecurity:
-		return m.deskKey(name, &m.secSel, len(securityDesk.items), "security", m.securityAction)
-	case scrSettings:
-		if isBack(name) {
-			_ = m.env.SaveSettings()
-		}
-		return m.deskKey(name, &m.setSel, len(settingsDesk.items), "settings", m.settingsAction)
+	case scrMenu:
+		return m.menuKey(name)
 	case scrSession:
 		return m.sessionKey(name)
 	case scrTraffic:
 		if name == "q" || name == "Q" || name == "QUIT" {
-			m.scr = scrSecurity
+			m.scr = pick2(len(m.menu) > 0, scrMenu, scrMain)
 			return m, m.gather()
 		}
 	}
 	return m, nil
-}
-
-func isBack(name string) bool {
-	switch name {
-	case "b", "B", "ESC", "q", "Q", "QUIT":
-		return true
-	}
-	return false
 }
 
 func (m *Model) authKey(name string, k tea.KeyMsg) (tea.Model, tea.Cmd) {
@@ -655,7 +636,7 @@ func (m *Model) mainKey(name string) (tea.Model, tea.Cmd) {
 	case "p", "P":
 		return m, m.wizard(m.pushKey)
 	case "k", "K":
-		return m, m.wizard(m.v512Files)
+		return m.openMenu(lockMenu)
 	case "d", "D":
 		return m.openSession()
 	case "1", "2", "3", "4":
@@ -673,26 +654,19 @@ func (m *Model) mainKey(name string) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+// openDesk opens home item i (0-3): the session screen, then the menus.
 func (m *Model) openDesk(i int) (tea.Model, tea.Cmd) {
-	m.scr = []screen{scrData, scrRemote, scrSecurity, scrSettings}[i]
-	return m, m.gather()
+	if i == 0 {
+		return m.openSession()
+	}
+	return m.openMenu(homeMenus[i])
 }
 
-func (m *Model) deskKey(name string, sel *int, n int, help string, action func(int) tea.Cmd) (tea.Model, tea.Cmd) {
-	switch name {
-	case "UP", "k", "K":
-		*sel = (*sel - 1 + n) % n
-	case "DOWN", "j", "J":
-		*sel = (*sel + 1) % n
-	case "b", "B", "ESC", "q", "Q", "QUIT":
-		m.scr = scrMain
-		return m, m.gather()
-	case "?":
-		return m, m.wizard(func(c *Console) { showHelp(c, help, m.env.P.Downloads) })
-	case "ENTER":
-		return m, action(*sel)
+func pick2(cond bool, a, b screen) screen {
+	if cond {
+		return a
 	}
-	return m, nil
+	return b
 }
 
 // --- traffic gauge ---
@@ -750,14 +724,8 @@ func (m *Model) Frame(cols, lines int) *canvas.Canvas {
 		m.renderAuth(c)
 	case scrMain:
 		m.renderMain(c)
-	case scrData:
-		m.renderData(c)
-	case scrRemote:
-		m.renderRemote(c)
-	case scrSecurity:
-		m.renderSecurity(c)
-	case scrSettings:
-		m.renderSettings(c)
+	case scrMenu:
+		m.renderMenu(c)
 	case scrTraffic:
 		m.renderTraffic(c)
 	case scrSession:

@@ -90,10 +90,10 @@ func TestDoorsScreenHost(t *testing.T) {
 	if m.scr != scrSession {
 		t.Fatalf("d opened screen %d", m.scr)
 	}
-	screenHas(t, m, "Role: NONE", "Host a file transfer session")
+	screenHas(t, m, "You: not in one", "Start a session on this device")
 	press(m, "o")
 	defer e.CloseSession("test over")
-	screenHas(t, m, "Role: HOST", "File transfer", ":"+strconv.Itoa(e.S.GatePort), "Nobody yet")
+	screenHas(t, m, "You: host", "File transfer", ":"+strconv.Itoa(e.S.GatePort), "Nobody yet")
 
 	code, until, err := e.AddSessionClient("laptop")
 	if err != nil {
@@ -133,7 +133,7 @@ func TestDoorsScreenHost(t *testing.T) {
 	cm := fixedModel(t)
 	cm.env = client
 	cm.scr = scrSession
-	screenHas(t, cm, "Role: CLIENT", "In pixel's session as laptop", "Leave")
+	screenHas(t, cm, "You: guest", "In pixel's session as laptop", "Leave")
 }
 
 // A question shows on any screen, and n refuses it.
@@ -167,11 +167,11 @@ func TestDoorQuestionOnOtherScreens(t *testing.T) {
 	go func() { run(); close(done) }()
 	defer client.CloseSession("test over")
 
-	m.scr = scrSettings
+	m.openMenu(settingsMenu)
 	eventually(t, "the question", func() bool { return e.Door.Pending() != nil })
-	screenHas(t, m, "Let laptop in?", "CUSTOMIZATION")
+	screenHas(t, m, "Let laptop in?", "ABOUT THIS")
 	press(m, "j") // would move the menu; the question takes keys first
-	if m.setSel != 0 {
+	if m.menu[0].sel != 0 {
 		t.Fatal("a key went past the question")
 	}
 	press(m, "n")
@@ -180,7 +180,7 @@ func TestDoorQuestionOnOtherScreens(t *testing.T) {
 		t.Fatalf("join after no: %+v", v)
 	}
 	press(m, "j")
-	if m.setSel != 1 {
+	if m.menu[0].sel != 1 {
 		t.Fatal("keys don't reach the screen after the answer")
 	}
 }
@@ -256,8 +256,8 @@ func TestDoorsScreenSealedLink(t *testing.T) {
 			strings.Contains(phone.Frame(84, 26).Plain(), "ready ↑") &&
 			strings.Contains(laptop.Frame(84, 26).Plain(), "ready ↑")
 	})
-	screenHas(t, hm, "Sealed links you carry", "phone ⇄ laptop")
-	screenHas(t, phone, "l  Link", "l/u link")
+	screenHas(t, hm, "Private links you pass along", "phone ⇄ laptop")
+	screenHas(t, phone, "l  Private link", "l private link")
 	// The smallest frame still shows every key.
 	screenHas(t, phone)
 	if got := phone.Frame(60, 24).Plain(); !strings.Contains(got, "b  Back") {
@@ -278,11 +278,12 @@ func TestDoorsScreenRemoteControl(t *testing.T) {
 	}
 	h.S.GatePort = pc.LocalAddr().(*net.UDPAddr).Port
 	pc.Close()
-	hm.scr = scrSession
-	screenHas(t, hm, "r  Host a remote control session here", "r  Remote")
-	press(hm, "r")
+	// Home item 3, Remote Control, then "Help someone else".
+	press(hm, "3")
+	screenHas(t, hm, "REMOTE CONTROL", "Help someone else")
+	press(hm, "2")
 	defer h.CloseSession("test over")
-	screenHas(t, hm, "Mode: Remote control", "must agree on its own screen")
+	screenHas(t, hm, "Kind: Remote control", "must say yes on its own screen")
 
 	code, _, err := h.AddSessionClient("phone")
 	if err != nil {
@@ -310,7 +311,7 @@ func TestDoorsScreenRemoteControl(t *testing.T) {
 	}
 	press(cm, "y")
 	eventually(t, "the host to see the yes", func() bool { return len(h.Door.View().Controllable) == 1 })
-	screenHas(t, hm, "you control", "h shell  t tmux  c one command", "h  Shell", "t  tmux", "c  Cmd")
+	screenHas(t, hm, "you control", "h command line  t lasting one  c one command", "h  Shell", "t  Lasting", "c  Command")
 	screenHas(t, cm, "pixel may control this device until", "or at once if you press !", "!  End now")
 	// The bar shows on every screen.
 	cm.scr = scrMain

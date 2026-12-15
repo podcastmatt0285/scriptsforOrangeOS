@@ -49,11 +49,11 @@ func dryRun(c *Console, format string, a ...any) {
 
 func (m *Model) connectHost(c *Console) {
 	e := m.env
-	heading(c, c.T.Primary, "◈ CONNECT TO HOST (ENCRYPTED SSH + POSTGRES TUNNEL)", false)
-	c.Hint("Links this device to the host and opens its database for you.",
-		"Type the host as user@host, for example user@192.168.1.20.",
-		"Press Enter on each question to keep the default in [brackets].",
-		"First time with this host? Press p on the dashboard first.")
+	heading(c, c.T.Primary, "◈ CONNECT TO A COMPUTER (SSH, WITH ITS DATABASE)", false)
+	c.Hint("Links this device to a computer and opens its database for you.",
+		"Type the computer's login as name@address, for example matt@192.168.1.20.",
+		"Press Enter on each question to keep the suggestion in [brackets].",
+		"First time with this computer? Use Set up a computer first (p on the home screen).")
 	peers := e.Peers()
 	if len(peers) > 0 {
 		c.Line("\n%sSaved Host Profiles (enter # to quick-connect, or type new user@host):%s", c.T.Accent, theme.Reset)
@@ -71,7 +71,7 @@ func (m *Model) connectHost(c *Console) {
 		}
 	}
 
-	entry := strings.TrimSpace(c.Prompt("Saved Profile # or SSH Target (user@host[:port])", ""))
+	entry := strings.TrimSpace(c.Prompt("Computer to connect to (user@address, or a saved number)", ""))
 	if entry == "" {
 		return
 	}
@@ -86,16 +86,16 @@ func (m *Model) connectHost(c *Console) {
 	} else {
 		target, port, hasPort := sshx.ParseTarget(entry)
 		if !hasPort {
-			port = c.Prompt("SSH Port", "22")
+			port = c.Prompt("SSH port (22 unless you changed it)", "22")
 		}
 		p.Target, p.SSHPort = target, strings.TrimSpace(port)
-		p.Label = config.Clean(c.Prompt("Profile Label", target))
-		c.Hint("", "The next questions are about the host's database.",
+		p.Label = config.Clean(c.Prompt("Name to save it under", target))
+		c.Hint("", "The next questions are about the computer's database.",
 			"If you're not sure, press Enter to keep each default.")
-		p.RemotePG = strings.TrimSpace(c.Prompt("Remote Postgres Port", "5432"))
-		p.LocalPort = strings.TrimSpace(c.Prompt("Local Tunnel Port", "15432"))
-		p.DBUser = config.Clean(c.Prompt("Postgres DB User", e.S.PGUser))
-		p.DBName = config.Clean(c.Prompt("Postgres DB Name", e.S.PGName))
+		p.RemotePG = strings.TrimSpace(c.Prompt("Database port on that computer", "5432"))
+		p.LocalPort = strings.TrimSpace(c.Prompt("Database port on this device", "15432"))
+		p.DBUser = config.Clean(c.Prompt("Database user name", e.S.PGUser))
+		p.DBName = config.Clean(c.Prompt("Database name", e.S.PGName))
 		if !sshx.ValidTarget(p.Target) || !sshx.ValidPort(p.SSHPort) || !sshx.ValidPort(p.RemotePG) || !sshx.ValidPort(p.LocalPort) {
 			c.Err("✗ That host or one of the port numbers isn't valid.")
 			return
@@ -149,7 +149,7 @@ func (m *Model) connectHost(c *Console) {
 		c.Warn("! Tunnel is up, but Postgres did not respond yet (check the remote DB and its password).")
 	}
 	c.Hint("", "Connected. The link stays open until you close it or quit.",
-		"Next: desk 1 for files, desk 2 for the host's command line.")
+		"Its files and command line are in Settings › My computers.")
 }
 
 func (m *Model) pushKey(c *Console) {
@@ -157,7 +157,7 @@ func (m *Model) pushKey(c *Console) {
 	if err := e.EnsureKeys(); err != nil {
 		c.Err("✗ %v", err)
 	}
-	heading(c, c.T.Primary, "◈ CLIENT SSH PUBLIC KEY & HOST AUTHORIZATION", true)
+	heading(c, c.T.Primary, "◈ SET UP A COMPUTER (SEND THIS DEVICE'S LOGIN KEY)", true)
 	c.Hint("What this does: copies your key (below) to the host, so later",
 		"connections log in without a password. Do it once per host.",
 		"It asks for the host's normal login password one time.",
@@ -170,16 +170,16 @@ func (m *Model) pushKey(c *Console) {
 		return
 	}
 	c.Line("%s%s%s\n", theme.White, pub, theme.Reset)
-	do := c.Prompt("Push this key to a remote host now via ssh-copy-id? (y/n)", "y")
+	do := c.Prompt("Send this device's login key to a computer now? (y/n)", "y")
 	if do != "y" && do != "Y" {
 		return
 	}
-	target := strings.TrimSpace(c.Prompt("Remote Host (user@host)", e.Tunnel.Target))
+	target := strings.TrimSpace(c.Prompt("Computer (user@address)", e.Tunnel.Target))
 	defPort := e.Tunnel.SSHPort
 	if defPort == "" {
 		defPort = "22"
 	}
-	port := strings.TrimSpace(c.Prompt("SSH Port", defPort))
+	port := strings.TrimSpace(c.Prompt("SSH port (22 unless you changed it)", defPort))
 	if target == "" {
 		return
 	}
@@ -196,7 +196,7 @@ func (m *Model) pushKey(c *Console) {
 			c.OK("✓ Public key appended to %s:~/.ssh/authorized_keys", target)
 		}
 	}
-	c.Hint("", "If that worked, press c on the dashboard to connect.")
+	c.Hint("", "If that worked, connect with Connect to a computer (c on the home screen).")
 }
 
 // askSealPass asks for a .v512 sealing passphrase twice. ok is false when
@@ -261,83 +261,79 @@ func (m *Model) openV512(c *Console, in, out string) bool {
 
 // v512Files replaces the bash Pair Vault 512 screen. Files are now sealed
 // with a passphrase chosen at sealing time, so there is no key to pair.
-func (m *Model) v512Files(c *Console) {
+// v512Seal locks a file with a passphrase (Lock or unlock a file, item 1).
+func (m *Model) v512Seal(c *Console) {
 	e := m.env
-	heading(c, c.T.Primary, "◈ .V512 SEALED FILES (SEAL / OPEN / RE-SEAL OLD)", false)
-	c.Mute("Each .v512 file is sealed with its own passphrase. There is no key to pair.\n")
-	c.Hint("s seals a file. Give the passphrase to the other person some",
-		"other way than the file itself (say it, or a different app).",
-		"o opens a .v512 file. r turns old bash-version .v512 files into",
-		"new ones, so they no longer need the old keys.", "")
-	c.Line("[s] Seal a file with a passphrase")
-	c.Line("[o] Open a .v512 file")
-	c.Line("[r] Re-seal old bash-version .v512 files")
-	c.Line("[q] Back")
-	ch := c.Key()
-	c.Out("\n")
-	switch ch {
-	case "s", "S":
-		in := strings.TrimSpace(c.Prompt("File to seal", ""))
-		fi, err := os.Stat(in)
-		if in == "" || err != nil || !fi.Mode().IsRegular() {
-			c.Err("✗ That file doesn't exist.")
+	heading(c, c.T.Primary, "◈ LOCK A FILE WITH A PASSPHRASE", false)
+	c.Hint("You choose a passphrase. ssh-vault makes a locked copy of the file",
+		"with .v512 at the end of its name. Send that copy any way you like,",
+		"and tell the other person the passphrase a different way (say it,",
+		"or use a different app). Never send the passphrase with the file.", "")
+	in := strings.TrimSpace(c.Prompt("File to lock (its path)", ""))
+	fi, err := os.Stat(in)
+	if in == "" || err != nil || !fi.Mode().IsRegular() {
+		c.Err("✗ That file doesn't exist.")
+		return
+	}
+	out := in + ".v512"
+	if _, err := os.Stat(out); err == nil {
+		c.Err("✗ %s already exists.", out)
+		return
+	}
+	pw, ok := askSealPass(c)
+	if !ok {
+		return
+	}
+	if e.DryRun {
+		dryRun(c, "Would seal %s -> %s", in, out)
+		return
+	}
+	c.Mute("Locking…")
+	if err := v512.Seal(in, out, pw); err != nil {
+		c.Err("✗ Locking failed: %v", err)
+		return
+	}
+	e.Security("SEAL", "Sealed "+filepath.Base(out))
+	c.OK("✓ Locked copy saved: %s", out)
+	c.Hint("", "The original file is still there. Delete it yourself if you",
+		"only want the locked copy.")
+}
+
+// v512Open unlocks a .v512 file (Lock or unlock a file, item 2).
+func (m *Model) v512Open(c *Console) {
+	e := m.env
+	heading(c, c.T.Primary, "◈ UNLOCK A LOCKED (.v512) FILE", false)
+	c.Hint("Type the path of the file that ends in .v512, then its passphrase.",
+		"The unlocked copy is saved next to it, without the .v512.", "")
+	in := strings.TrimSpace(c.Prompt("Locked file to open (its path, ending in .v512)", ""))
+	if _, err := os.Stat(in); in == "" || err != nil {
+		c.Err("✗ That file doesn't exist.")
+		return
+	}
+	out := strings.TrimSuffix(in, ".v512")
+	if out == in {
+		out = in + ".opened"
+	}
+	if _, err := os.Stat(out); err == nil {
+		out = strings.TrimSpace(c.Prompt(filepath.Base(out)+" already exists. Save the unlocked copy as", out+".opened"))
+		if _, err := os.Stat(out); out == "" || err == nil {
+			c.Err("✗ Not overwriting an existing file.")
 			return
 		}
-		out := in + ".v512"
-		if _, err := os.Stat(out); err == nil {
-			c.Err("✗ %s already exists.", out)
-			return
-		}
-		pw, ok := askSealPass(c)
-		if !ok {
-			return
-		}
-		if e.DryRun {
-			dryRun(c, "Would seal %s -> %s", in, out)
-			return
-		}
-		c.Mute("Sealing…")
-		if err := v512.Seal(in, out, pw); err != nil {
-			c.Err("✗ Sealing failed: %v", err)
-			return
-		}
-		e.Security("SEAL", "Sealed "+filepath.Base(out))
-		c.OK("✓ Sealed -> %s", out)
-		c.Hint("", "The original file is still there. Delete it yourself if you",
-			"only want the sealed copy.")
-	case "o", "O":
-		in := strings.TrimSpace(c.Prompt("The .v512 file to open", ""))
-		if _, err := os.Stat(in); in == "" || err != nil {
-			c.Err("✗ That file doesn't exist.")
-			return
-		}
-		out := strings.TrimSuffix(in, ".v512")
-		if out == in {
-			out = in + ".opened"
-		}
-		if _, err := os.Stat(out); err == nil {
-			out = strings.TrimSpace(c.Prompt(filepath.Base(out)+" exists. Save the opened file as", out+".opened"))
-			if _, err := os.Stat(out); out == "" || err == nil {
-				c.Err("✗ Not overwriting an existing file.")
-				return
-			}
-		}
-		if e.DryRun {
-			dryRun(c, "Would open %s -> %s", in, out)
-			return
-		}
-		if m.openV512(c, in, out) {
-			c.OK("✓ Opened -> %s", out)
-		}
-	case "r", "R":
-		m.resealOld(c)
+	}
+	if e.DryRun {
+		dryRun(c, "Would open %s -> %s", in, out)
+		return
+	}
+	if m.openV512(c, in, out) {
+		c.OK("✓ Unlocked copy saved: %s", out)
 	}
 }
 
-// resealOld turns bash-version .v512 files into new ones (security item 7).
+// resealOld turns bash-version .v512 files into new ones (Lock or unlock a file, item 3).
 func (m *Model) resealOld(c *Console) {
 	e := m.env
-	heading(c, c.T.Primary, "◈ RE-SEAL OLD .V512 FILES", false)
+	heading(c, c.T.Primary, "◈ UPDATE OLD LOCKED (.v512) FILES", false)
 	c.Hint("Old .v512 files from the bash version open only with the old",
 		"keys that Migrate my vault kept in your vault. This re-seals them",
 		"with a passphrase you choose now. Give a file or a folder.", "")
@@ -399,26 +395,6 @@ func (m *Model) resealOld(c *Console) {
 
 // --- desk 1: data transfer & hosting ---
 
-func (m *Model) dataAction(i int) tea.Cmd {
-	switch i {
-	case 0:
-		return m.wizard(m.connectHost)
-	case 1:
-		return m.wizard(m.pushKey)
-	case 2:
-		return m.wizard(m.v512Files)
-	case 3:
-		return m.wizard(m.hostPublish)
-	case 4:
-		return m.wizard(m.catalogDownload)
-	case 5:
-		return m.wizard(m.streamMedia)
-	case 6:
-		return m.wizard(m.closeTunnel)
-	}
-	return nil
-}
-
 func (m *Model) activeURI() string {
 	m.env.CheckTunnel()
 	return m.env.ActivePGURI()
@@ -427,15 +403,15 @@ func (m *Model) activeURI() string {
 func (m *Model) hostPublish(c *Console) {
 	e := m.env
 	uri := m.activeURI()
-	heading(c, c.T.Primary, "◈ HOST & SEAL FILE / FOLDER / MEDIA", false)
+	heading(c, c.T.Primary, "◈ SHARE A FILE OR FOLDER FROM THIS COMPUTER", false)
 	home, _ := os.UserHomeDir()
-	c.Hint("Use this on the machine that keeps the file (the host).",
+	c.Hint("Use this on the computer that keeps the file.",
 		"It adds the file to the list other devices download from.",
 		"Saying y makes a .v512 copy sealed with a passphrase you choose.",
 		"Give that passphrase to whoever downloads it, some other way.",
 		"Type a full path, e.g. "+home+"/Music/song.mp3")
 	if uri == "" {
-		uri = strings.TrimSpace(c.Prompt("Postgres URI", "postgresql://"+e.S.PGUser+"@127.0.0.1:5432/"+e.S.PGName))
+		uri = strings.TrimSpace(c.Prompt("Database address (a postgresql:// link)", "postgresql://"+e.S.PGUser+"@127.0.0.1:5432/"+e.S.PGName))
 		e.S.PGURL = config.Clean(uri)
 		uri = e.S.PGURL
 		if !e.DryRun {
@@ -445,7 +421,7 @@ func (m *Model) hostPublish(c *Console) {
 			}
 		}
 	}
-	fpath := strings.TrimSpace(c.Prompt("Path to host", ""))
+	fpath := strings.TrimSpace(c.Prompt("File or folder to share (its path)", ""))
 	fi, err := os.Stat(fpath)
 	if fpath == "" || err != nil {
 		c.Err("✗ Path does not exist.")
@@ -455,7 +431,7 @@ func (m *Model) hostPublish(c *Console) {
 		fpath = abs
 	}
 	ftype := config.Clean(c.Prompt("Item type (file/folder/media)", "file"))
-	seal := c.Prompt("Seal as .v512 with a passphrase? (y/n)", "y")
+	seal := c.Prompt("Lock it with a passphrase first? (y/n)", "y")
 	final, enc := fpath, false
 	var pw []byte
 	if seal == "y" || seal == "Y" {
@@ -515,12 +491,12 @@ func (m *Model) hostPublish(c *Console) {
 func (m *Model) catalogDownload(c *Console) {
 	e := m.env
 	uri := m.activeURI()
-	heading(c, c.T.Primary, "◈ HOSTED CATALOG & SECURE DOWNLOAD", true)
+	heading(c, c.T.Primary, "◈ BROWSE & DOWNLOAD SHARED FILES", true)
 	if uri == "" {
 		c.Warn("Connect to a host first so the Postgres catalog is reachable.")
 		return
 	}
-	c.Hint("Files the host has shared. Type the number in the id column",
+	c.Hint("Files the computer has shared. Type the number in the id column",
 		"to download it to "+e.P.Downloads,
 		"For a .v512 file you'll be asked for its passphrase.")
 	db := catalog.DB{URI: uri}
@@ -529,7 +505,7 @@ func (m *Model) catalogDownload(c *Console) {
 	} else {
 		c.Out(t.Format())
 	}
-	did := strings.TrimSpace(c.Prompt("Enter Item ID to download (blank to cancel)", ""))
+	did := strings.TrimSpace(c.Prompt("Number to download (leave empty to cancel)", ""))
 	if !reNumber.MatchString(did) {
 		return
 	}
@@ -568,7 +544,7 @@ func (m *Model) catalogDownload(c *Console) {
 		c.Warn("! The sealed file is still saved at %s.", dest)
 		return
 	}
-	c.OK("✓ Opened -> %s", out)
+	c.OK("✓ Unlocked copy saved: %s", out)
 	if strings.HasSuffix(out, ".tar.gz") {
 		if err := untar(out, e.P.Downloads); err == nil {
 			c.OK("✓ Extracted archive to %s", e.P.Downloads)
@@ -581,7 +557,7 @@ func (m *Model) catalogDownload(c *Console) {
 func (m *Model) streamMedia(c *Console) {
 	e := m.env
 	uri := m.activeURI()
-	heading(c, c.T.Primary, "◈ STREAM MEDIA OVER ENCRYPTED SSH PIPE", true)
+	heading(c, c.T.Primary, "◈ PLAY MUSIC OR VIDEO FROM A COMPUTER", true)
 	c.Hint("Plays a song or video straight from the host, without saving it.",
 		"Needs mpv, ffplay or vlc on this device. Type the id to play.", "")
 	if uri == "" || e.Tunnel.Target == "" {
@@ -594,7 +570,7 @@ func (m *Model) streamMedia(c *Console) {
 	} else {
 		c.Out(t.Format())
 	}
-	mid := strings.TrimSpace(c.Prompt("Media ID to stream", ""))
+	mid := strings.TrimSpace(c.Prompt("Number to play", ""))
 	if !reNumber.MatchString(mid) {
 		return
 	}
@@ -658,24 +634,6 @@ func (m *Model) closeTunnel(c *Console) {
 
 // --- desk 2: remote control ---
 
-func (m *Model) remoteAction(i int) tea.Cmd {
-	switch i {
-	case 0:
-		return m.wizard(m.remoteShell)
-	case 1:
-		return m.wizard(m.remoteTmux)
-	case 2:
-		return m.wizard(m.requestControl)
-	case 3:
-		return m.wizard(m.approvalGate)
-	case 4:
-		return m.wizard(m.singleCommand)
-	case 5:
-		return m.wizard(m.revokeAll)
-	}
-	return nil
-}
-
 // checkApproval is the bash check_remote_approval.
 func (m *Model) checkApproval(c *Console, mode string) bool {
 	e := m.env
@@ -684,7 +642,7 @@ func (m *Model) checkApproval(c *Console, mode string) bool {
 	}
 	uri := m.activeURI()
 	if uri == "" {
-		c.Err("✗ Approval Gate is ON, but Postgres tunnel is offline.")
+		c.Err("✗ 'Approve others first' is ON, but the link to the computer's database is down. Connect first.")
 		return false
 	}
 	ok, _ := catalog.DB{URI: uri}.Approved(bg(), e.S.Username, mode)
@@ -697,7 +655,7 @@ func (m *Model) checkApproval(c *Console, mode string) bool {
 func (m *Model) remoteTarget(c *Console) string {
 	t := m.env.Tunnel.Target
 	if t == "" {
-		t = strings.TrimSpace(c.Prompt("Remote SSH target (user@host)", ""))
+		t = strings.TrimSpace(c.Prompt("Computer (user@address)", ""))
 	}
 	if t != "" && !sshx.ValidTarget(t) {
 		c.Err("✗ That host isn't valid.")
@@ -731,7 +689,7 @@ func (m *Model) remoteTmux(c *Console) {
 		return
 	}
 	target := m.remoteTarget(c)
-	sess := strings.ReplaceAll(c.Prompt("tmux session name", "orangevault"), "'", "")
+	sess := strings.ReplaceAll(c.Prompt("Name for the lasting command line", "orangevault"), "'", "")
 	if target == "" {
 		return
 	}
@@ -754,11 +712,11 @@ func (m *Model) requestControl(c *Console) {
 		c.Warn("Connect to host Postgres tunnel first.")
 		return
 	}
-	c.Hint("Only needed when the host has its Approval Gate ON.",
-		"Pick the mode you want to use; the host then approves it.",
-		"After approval, open that option again from this desk.")
+	c.Hint("Only needed when the computer has 'Approve others first' ON.",
+		"Pick what you want to use; the computer's owner then approves it.",
+		"After approval, open that option again from Command line.")
 	mode := strings.TrimSpace(c.Prompt("Session mode (shell / tmux / command)", "shell"))
-	payload := c.Prompt("Optional command payload", "")
+	payload := c.Prompt("Command (optional)", "")
 	if err := (catalog.DB{URI: uri}).RequestControl(bg(), e.S.Username, mode, payload); err != nil {
 		c.Err("✗ Could not queue the request: %v", err)
 		return
@@ -775,8 +733,8 @@ func (m *Model) approvalGate(c *Console) {
 		return
 	}
 	db := catalog.DB{URI: uri}
-	heading(c, c.T.Accent, "Incoming Remote Control Requests:", true)
-	c.Hint("Use this on the host. Press a, then type the id to let that",
+	heading(c, c.T.Accent, "Requests to use this computer:", true)
+	c.Hint("Use this on the computer. Press a, then type the id to let that",
 		"device in, or d to say no. pending = waiting for you.", "")
 	if t, err := db.ListRequests(bg()); err != nil {
 		c.Err("✗ %v", err)
@@ -818,7 +776,7 @@ func (m *Model) singleCommand(c *Console) {
 	target := m.remoteTarget(c)
 	c.Hint("Type one command, e.g. df -h. It runs on the host and the",
 		"result prints here.")
-	rcmd := c.Prompt("Single command to execute remotely", "")
+	rcmd := c.Prompt("Command to run", "")
 	if target == "" || strings.TrimSpace(rcmd) == "" {
 		return
 	}
@@ -832,53 +790,28 @@ func (m *Model) singleCommand(c *Console) {
 
 func (m *Model) revokeAll(c *Console) {
 	e := m.env
-	heading(c, theme.Err, "⚡ REVOKING ALL TUNNELS & REMOTE SESSIONS", false)
+	heading(c, theme.Err, "⚡ CUTTING EVERY CONNECTION", false)
 	sshx.CloseAll(e.P.DataDir)
 	e.Tunnel = sshx.Tunnel{}
 	e.Security("LOCKDOWN", "Revoked all active remote control tunnels")
-	c.OK("✓ All remote control channels terminated.")
+	c.OK("✓ Every connection to every computer is closed.")
 }
 
 // --- desk 3: security ---
 
-func (m *Model) securityAction(i int) tea.Cmd {
-	switch i {
-	case 0:
-		return m.wizard(m.portInspector)
-	case 1:
-		return m.wizard(m.savedProfiles)
-	case 2:
-		if telemetry.NetDevReadable() {
-			return m.startTraffic()
-		}
-		return m.wizard(func(c *Console) { c.Warn("/proc/net/dev unavailable.") })
-	case 3:
-		return m.wizard(m.postgresHealth)
-	case 4:
-		return m.wizard(m.deviceTelemetry)
-	case 5:
-		return m.wizard(m.v512Files)
-	case 6:
-		return m.wizard(m.resealOld)
-	case 7:
-		return m.wizard(m.intruderResponse)
-	}
-	return nil
-}
-
 func (m *Model) portInspector(c *Console) {
 	e := m.env
-	heading(c, c.T.Alt, "◈ LISTENING PORTS & ACTIVE CONNECTIONS", true)
+	heading(c, c.T.Alt, "◈ WHAT'S CONNECTED NOW", true)
 	c.Out(telemetry.Listening())
-	c.Line("\n%sActions:%s [c] Close all local vault tunnels  [k] Kill PID  [q] Back", c.T.Accent, theme.Reset)
-	c.Hint("k stops a program by its pid number (shown as pid= in the list).")
+	c.Line("\n%sWhat now?%s [c] Close ssh-vault's links  [k] Stop a program  [q] Back", c.T.Accent, theme.Reset)
+	c.Hint("k stops a program by its number, shown as pid= in the list above.")
 	switch c.Key() {
 	case "c", "C":
 		sshx.CloseAll(e.P.DataDir)
 		e.Tunnel = sshx.Tunnel{}
-		c.OK("\n✓ All vault tunnels closed.")
+		c.OK("\n✓ All of ssh-vault's links are closed.")
 	case "k", "K":
-		s := strings.TrimSpace(c.Prompt("PID to terminate", ""))
+		s := strings.TrimSpace(c.Prompt("Number (pid) of the program to stop", ""))
 		pid, err := strconv.Atoi(s)
 		if err != nil || !reNumber.MatchString(s) || pid <= 1 || pid == os.Getpid() {
 			return
@@ -891,11 +824,11 @@ func (m *Model) portInspector(c *Console) {
 
 func (m *Model) savedProfiles(c *Console) {
 	e := m.env
-	heading(c, c.T.Alt, "◈ SAVED HOST PROFILES, SSH PUBKEY & KNOWN HOSTS", true)
-	c.Line("%sSaved Host Profiles:%s", c.T.Accent, theme.Reset)
+	heading(c, c.T.Alt, "◈ SAVED COMPUTERS & KEYS", true)
+	c.Line("%sSaved computers:%s", c.T.Accent, theme.Reset)
 	peers := e.Peers()
 	if len(peers) == 0 {
-		c.Line("  (No saved profiles yet)")
+		c.Line("  (None yet)")
 	}
 	for i, p := range peers {
 		rec := p.Record()
@@ -904,7 +837,7 @@ func (m *Model) savedProfiles(c *Console) {
 		}
 		c.Line("%2d. %s", i+1, seclog.Sanitize(rec))
 	}
-	c.Line("\n%sPinned Host Keys (%s):%s", c.T.Accent, e.P.KnownHosts, theme.Reset)
+	c.Line("\n%sComputers this device recognizes (%s):%s", c.T.Accent, e.P.KnownHosts, theme.Reset)
 	kh := sshx.KnownHosts(e.P.KnownHosts)
 	if len(kh) == 0 {
 		c.Line("  (None pinned)")
@@ -912,9 +845,9 @@ func (m *Model) savedProfiles(c *Console) {
 	for _, h := range kh {
 		c.Line("  %s (%s)", seclog.Sanitize(h.Hosts), seclog.Sanitize(h.Type))
 	}
-	c.Line("\n[p] Push/View Client SSH Public Key  [r] Remove saved profile #  [q] Back")
-	c.Hint("Pinned host keys are how ssh-vault knows it's the same host as",
-		"last time. r removes a saved host by its number above.")
+	c.Line("\n[p] See or send this device's login key  [r] Remove a saved computer  [q] Back")
+	c.Hint("The recognized list is how ssh-vault knows a computer is the same",
+		"one as last time. r removes a saved computer by its number above.")
 	ch := c.Key()
 	c.Out("\n")
 	switch ch {
@@ -940,7 +873,7 @@ func (m *Model) savedProfiles(c *Console) {
 func (m *Model) postgresHealth(c *Console) {
 	e := m.env
 	uri := m.activeURI()
-	heading(c, c.T.Alt, "◈ POSTGRES STATUS & ACTIVE BACKENDS", true)
+	heading(c, c.T.Alt, "◈ DATABASE HEALTH", true)
 	shown := uri
 	if shown == "" {
 		shown = "Not configured"
@@ -959,10 +892,10 @@ func (m *Model) postgresHealth(c *Console) {
 
 func (m *Model) deviceTelemetry(c *Console) {
 	e := m.env
-	heading(c, c.T.Alt, "◈ CONNECTED DEVICE CPU & RAM TELEMETRY", true)
+	heading(c, c.T.Alt, "◈ DEVICE HEALTH", true)
 	target := e.Tunnel.Target
 	if target == "" {
-		target = strings.TrimSpace(c.Prompt("Target SSH node (blank = local device)", ""))
+		target = strings.TrimSpace(c.Prompt("Computer to check (user@address, or empty for this device)", ""))
 	}
 	if target == "" {
 		c.Line("%sLocal Node (%s):%s", c.T.Accent, e.S.Device, theme.Reset)
@@ -987,68 +920,86 @@ func (m *Model) deviceTelemetry(c *Console) {
 	_ = c.RunCmd(exec.Command("ssh", args...))
 }
 
-func (m *Model) intruderResponse(c *Console) {
+// newLoginKey makes a fresh SSH key (Safety & activity).
+func (m *Model) newLoginKey(c *Console) {
 	e := m.env
-	heading(c, theme.Err, "◈ KEY RE-SIGNING & INTRUDER RESPONSE", true)
-	c.Line("[s] Force New Ed25519 Key Signing   [b] Ban & Block IP   [r] File Incident Report   [l] View Logs")
-	c.Hint("After s, press p on the dashboard for each host again.",
-		"b blocks an IP address from reaching this device. r writes a",
-		"note in your incident log. l shows recent security events.")
-	ch := c.Key()
-	c.Out("\n")
-	switch ch {
-	case "s", "S":
-		if e.DryRun {
-			dryRun(c, "Would generate fresh Ed25519 keypair for %s@%s", e.S.Username, e.S.Device)
-			return
+	heading(c, theme.Err, "◈ MAKE A NEW LOGIN KEY", true)
+	c.Hint("This replaces this device's SSH login key. Computers that knew the",
+		"old key will ask for a password again: use Settings › My computers ›",
+		"Set up a computer on each one afterwards.", "")
+	if strings.ToLower(strings.TrimSpace(c.Prompt("Make a new key now? (y/n)", "n"))) != "y" {
+		return
+	}
+	if e.DryRun {
+		dryRun(c, "Would generate fresh Ed25519 keypair for %s@%s", e.S.Username, e.S.Device)
+		return
+	}
+	fp, err := e.ResignSSH()
+	if err != nil {
+		c.Err("✗ %v", err)
+		return
+	}
+	c.OK("✓ New login key made. Its fingerprint: %s", fp)
+	c.Hint("", "Now set up each computer again (Settings › My computers › Set up a computer).")
+}
+
+// blockAddress bans an IP address (Safety & activity).
+func (m *Model) blockAddress(c *Console) {
+	e := m.env
+	heading(c, theme.Err, "◈ BLOCK AN ADDRESS", true)
+	c.Hint("An IP address looks like 192.168.1.40. The activity log shows the",
+		"addresses that reached this device.", "")
+	ip := strings.TrimSpace(c.Prompt("IP address to block", ""))
+	if !seclog.ValidIP(ip) {
+		c.Err("✗ That isn't an IP address (it looks like 192.168.1.40).")
+		return
+	}
+	if e.DryRun {
+		dryRun(c, "Would ban %s", ip)
+		return
+	}
+	if cmd, how := seclog.SystemBanCommand(ip); cmd != nil {
+		if c.RunCmd(cmd) == nil {
+			e.Security("BAN", "Banned "+ip+" via "+how)
 		}
-		fp, err := e.ResignSSH()
-		if err != nil {
-			c.Err("✗ %v", err)
-			return
-		}
-		c.OK("✓ New Ed25519 Key Signed: %s", fp)
-	case "b", "B":
-		ip := strings.TrimSpace(c.Prompt("IP address to BAN & BLOCK", ""))
-		if !seclog.ValidIP(ip) {
-			c.Err("✗ Invalid IP address format.")
-			return
-		}
-		if e.DryRun {
-			dryRun(c, "Would ban %s", ip)
-			return
-		}
-		if cmd, how := seclog.SystemBanCommand(ip); cmd != nil {
-			if c.RunCmd(cmd) == nil {
-				e.Security("BAN", "Banned "+ip+" via "+how)
-			}
-			return
-		}
-		if err := seclog.LocalBlock(e.P.BlockedIPs, ip); err != nil {
-			c.Err("✗ %v", err)
-			return
-		}
-		e.Security("BAN", "Added "+ip+" to local blocklist ("+e.P.BlockedIPs+")")
-		c.OK("✓ Recorded %s in local blocklist (%s).", ip, e.P.BlockedIPs)
-	case "r", "R":
-		actor := c.Prompt("Suspect IP / Actor", "")
-		desc := c.Prompt("Incident details", "")
-		e.Report(actor, desc)
-		e.Security("REPORT", "Incident filed against "+actor+": "+desc)
-		c.OK("✓ Incident report recorded to %s", e.P.ReportLog)
-	case "l", "L":
-		c.Line("\n%sSecurity Log:%s", c.T.Accent, theme.Reset)
-		for _, l := range e.Log.Tail(15) {
-			c.Line("%s", l)
-		}
-		c.Line("\n%sIncident Reports:%s", c.T.Accent, theme.Reset)
-		for _, l := range e.Reports.Tail(10) {
-			c.Line("%s", l)
-		}
+		return
+	}
+	if err := seclog.LocalBlock(e.P.BlockedIPs, ip); err != nil {
+		c.Err("✗ %v", err)
+		return
+	}
+	e.Security("BAN", "Added "+ip+" to local blocklist ("+e.P.BlockedIPs+")")
+	c.OK("✓ Recorded %s in local blocklist (%s).", ip, e.P.BlockedIPs)
+}
+
+// writeReport records an incident note (Safety & activity).
+func (m *Model) writeReport(c *Console) {
+	e := m.env
+	heading(c, theme.Err, "◈ WRITE AN INCIDENT NOTE", true)
+	c.Hint("Write down who or what looked wrong and what happened. The note",
+		"stays on this device, locked in your vault.", "")
+	actor := c.Prompt("Who or what (an IP address or a name)", "")
+	desc := c.Prompt("What happened", "")
+	e.Report(actor, desc)
+	e.Security("REPORT", "Incident filed against "+actor+": "+desc)
+	c.OK("✓ Note saved in your incident log.")
+}
+
+// viewLogs shows the security log and the incident notes (Safety & activity).
+func (m *Model) viewLogs(c *Console) {
+	e := m.env
+	heading(c, c.T.Alt, "◈ ACTIVITY LOG", true)
+	c.Line("\n%sSecurity log (newest last):%s", c.T.Accent, theme.Reset)
+	for _, l := range e.Log.Tail(15) {
+		c.Line("%s", l)
+	}
+	c.Line("\n%sYour incident notes:%s", c.T.Accent, theme.Reset)
+	for _, l := range e.Reports.Tail(10) {
+		c.Line("%s", l)
 	}
 }
 
-// --- desk 4: settings ---
+// --- settings ---
 
 func (m *Model) settingsAction(i int) tea.Cmd {
 	e := m.env
@@ -1057,7 +1008,7 @@ func (m *Model) settingsAction(i int) tea.Cmd {
 	case 0:
 		s.Theme = theme.Next(s.Theme)
 		_ = e.SaveSettings()
-		m.setStatus("✓ Theme switched to " + s.Theme + ".")
+		m.setStatus("✓ Colors switched to " + s.Theme + ".")
 	case 1:
 		if s.FontStyle == "nerd" {
 			s.FontStyle = "ascii"
@@ -1065,36 +1016,36 @@ func (m *Model) settingsAction(i int) tea.Cmd {
 			s.FontStyle = "nerd"
 		}
 		_ = e.SaveSettings()
-		m.setStatus("✓ Glyph mode set to " + s.FontStyle + ".")
+		m.setStatus("✓ Symbols set to " + pick(s.FontStyle == "nerd", "fancy", "plain") + ".")
 	case 2:
 		return m.run(false, func(c *Console) {
-			s.Username = nonEmpty(config.Clean(c.Prompt("New Username", s.Username)), s.Username)
-			s.Device = nonEmpty(config.Clean(c.Prompt("New Device Name", s.Device)), s.Device)
+			s.Username = nonEmpty(config.Clean(c.Prompt("Your name", s.Username)), s.Username)
+			s.Device = nonEmpty(config.Clean(c.Prompt("This device's name", s.Device)), s.Device)
 			_ = e.SaveSettings()
-			m.setStatus("✓ Operator identity updated.")
+			m.setStatus("✓ Name and device name saved.")
 		})
 	case 3:
 		return m.run(false, func(c *Console) {
-			s.Bio = config.Clean(c.Prompt("Operator Bio", s.Bio))
-			s.Avatar = config.Clean(c.Prompt("Avatar Badge or Image Path", s.Avatar))
+			s.Bio = config.Clean(c.Prompt("Bio (a short line about you)", s.Bio))
+			s.Avatar = config.Clean(c.Prompt("Badge (a symbol or short word)", s.Avatar))
 			_ = e.SaveSettings()
-			m.setStatus("✓ Profile updated.")
+			m.setStatus("✓ Bio and badge saved.")
 		})
 	case 4:
 		return m.run(false, func(c *Console) { m.changePassphrase(c) })
 	case 5:
 		s.RequireApproval = !s.RequireApproval
 		_ = e.SaveSettings()
-		m.setStatus("✓ Remote Control Approval Gate toggled.")
+		m.setStatus("✓ Approve others first is now " + onOff(s.RequireApproval) + ".")
 	case 6:
 		return m.run(false, func(c *Console) {
-			s.PGUser = nonEmpty(config.Clean(c.Prompt("Postgres DB Role/User", s.PGUser)), s.PGUser)
-			s.PGName = nonEmpty(config.Clean(c.Prompt("Postgres DB Name", s.PGName)), s.PGName)
-			if pass := c.Secret("Postgres Password for 127.0.0.1 (blank to skip)"); pass != "" && !e.DryRun {
+			s.PGUser = nonEmpty(config.Clean(c.Prompt("Database user name", s.PGUser)), s.PGUser)
+			s.PGName = nonEmpty(config.Clean(c.Prompt("Database name", s.PGName)), s.PGName)
+			if pass := c.Secret("Database password (leave blank to keep it)"); pass != "" && !e.DryRun {
 				_ = e.SetPGPassword("127.0.0.1", "*", s.PGName, s.PGUser, pass)
 			}
 			_ = e.SaveSettings()
-			m.setStatus("✓ Tunnel DB target set to " + s.PGUser + "@" + s.PGName + ".")
+			m.setStatus("✓ Database login set to " + s.PGUser + "@" + s.PGName + ".")
 		})
 	case 7:
 		return m.run(false, func(c *Console) {
@@ -1102,9 +1053,9 @@ func (m *Model) settingsAction(i int) tea.Cmd {
 			if def == "" {
 				def = "postgresql://" + s.PGUser + "@127.0.0.1:5432/" + s.PGName
 			}
-			s.PGURL = config.Clean(c.Prompt("Default Local Postgres URI", def))
+			s.PGURL = config.Clean(c.Prompt("Database address on this device", def))
 			_ = e.SaveSettings()
-			m.setStatus("✓ Postgres URI saved.")
+			m.setStatus("✓ Database address saved.")
 		})
 	case 8:
 		return m.run(false, func(c *Console) {
@@ -1112,7 +1063,7 @@ func (m *Model) settingsAction(i int) tea.Cmd {
 			if s.IdleLockMinutes > 0 {
 				cur = strconv.Itoa(s.IdleLockMinutes)
 			}
-			v := strings.TrimSpace(c.Prompt("Lock after how many idle minutes? (1-1440, or never)", cur))
+			v := strings.TrimSpace(c.Prompt("Lock after how many minutes with no key press? (1-1440, or never)", cur))
 			switch n, err := strconv.Atoi(v); {
 			case strings.EqualFold(v, "never") || v == "0":
 				s.IdleLockMinutes = -1
@@ -1123,11 +1074,11 @@ func (m *Model) settingsAction(i int) tea.Cmd {
 				return
 			}
 			_ = e.SaveSettings()
-			m.setStatus("✓ Idle lock set to " + idleText(s.IdleLockMinutes) + ".")
+			m.setStatus("✓ Auto-lock set to " + idleText(s.IdleLockMinutes) + ".")
 		})
 	case 9:
 		if e.Door.Active() {
-			m.status = statusLine{style: theme.Warn, text: "Close the open door session first."}
+			m.status = statusLine{style: theme.Warn, text: "Close the open session first (x on its screen)."}
 			return nil
 		}
 		return m.run(false, func(c *Console) { m.doorSettings(c) })
@@ -1140,7 +1091,9 @@ func (m *Model) settingsAction(i int) tea.Cmd {
 func (m *Model) doorSettings(c *Console) {
 	e := m.env
 	s := &e.S
-	c.Hint("", "Enter keeps each value. These apply to the next session.")
+	heading(c, c.T.Primary, "◈ SESSIONS & REMOTE CONTROL SETTINGS", false)
+	c.Hint("Press Enter to keep each value. Changes apply to the next session.",
+		"If you're not sure what a number does, keep it: the defaults are safe.")
 	num := func(label string, cur, lo, hi int) int {
 		v := strings.TrimSpace(c.Prompt(fmt.Sprintf("%s (%d-%d)", label, lo, hi), strconv.Itoa(cur)))
 		if n, err := strconv.Atoi(v); err == nil && n >= lo && n <= hi {
@@ -1151,17 +1104,17 @@ func (m *Model) doorSettings(c *Console) {
 		}
 		return cur
 	}
-	s.GatePort = num("Gate UDP port when hosting", e.GatePort(), 1024, 65535)
+	s.GatePort = num("Network port others join on (UDP) when you start a session", e.GatePort(), 1024, 65535)
 	s.CodeMinutes = num("Minutes a one-time code works", s.CodeMinutes, 1, 15)
-	s.RekeyMinMiB = num("New keys after at least this many MiB", s.RekeyMinMiB, 1, 1024)
+	s.RekeyMinMiB = num("Change keys after at least this many MiB sent", s.RekeyMinMiB, 1, 1024)
 	s.RekeyMaxMiB = num("and at most this many MiB", s.RekeyMaxMiB, s.RekeyMinMiB, 1024)
-	s.SSHDPort = num("This device's own sshd port", s.SSHDPort, 1, 65535)
-	c.Hint("", "Remote control (Door 3):")
-	s.RCRekeySeconds = num("New keys every this many seconds when hosting", s.RCRekeySeconds, 15, 600)
-	s.RCIdleMinutes = num("Control of this device ends after this many idle minutes", s.RCIdleMinutes, 1, 1440)
+	s.SSHDPort = num("Port of this device's own SSH server (sshd)", s.SSHDPort, 1, 65535)
+	c.Hint("", "Remote control:")
+	s.RCRekeySeconds = num("When you control a device, change keys every this many seconds", s.RCRekeySeconds, 15, 600)
+	s.RCIdleMinutes = num("When this device is controlled, stop after this many idle minutes", s.RCIdleMinutes, 1, 1440)
 	s.RCMaxMinutes = num("and after this many minutes in total", s.RCMaxMinutes, 1, 1440)
 	_ = e.SaveSettings()
-	m.setStatus(fmt.Sprintf("✓ Door: UDP %d, codes %d min, new keys every %d-%d MiB, or %d s when controlling.",
+	m.setStatus(fmt.Sprintf("✓ Saved: port %d, codes last %d min, keys change every %d-%d MiB, or every %d s in remote control.",
 		s.GatePort, s.CodeMinutes, s.RekeyMinMiB, s.RekeyMaxMiB, s.RCRekeySeconds))
 }
 
@@ -1175,7 +1128,7 @@ func idleText(n int) string {
 // changePassphrase is Settings item 5: a new Door 1 passphrase.
 func (m *Model) changePassphrase(c *Console) {
 	e := m.env
-	heading(c, c.T.Primary, "◈ CHANGE DOOR 1 PASSPHRASE", false)
+	heading(c, c.T.Primary, "◈ CHANGE THE PASSPHRASE THAT OPENS SSH-VAULT", false)
 	c.Hint("This is the passphrase that opens ssh-vault on this device.",
 		"There is no way to recover it, so pick one you will remember.")
 	old := c.Secret("Current passphrase")
@@ -1204,7 +1157,7 @@ func (m *Model) changePassphrase(c *Console) {
 		}
 		return
 	}
-	m.setStatus("✓ Door 1 passphrase changed.")
+	m.setStatus("✓ Passphrase changed.")
 }
 
 func nonEmpty(v, def string) string {

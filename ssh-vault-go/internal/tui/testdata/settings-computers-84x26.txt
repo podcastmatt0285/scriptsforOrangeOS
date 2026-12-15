@@ -1,0 +1,25 @@
+╭─ ⚙ SETTINGS › MY COMPUTERS ─────────────────────────────────────────────────────╮
+│  Computers you log in to with SSH, the classic way: files and command line.      │
+│  Computer: none               │ Session: none │ Warnings: 0                      │
+╰──────────────────────────────────────────────────────────────────────────────────╯
+╭─ CHOOSE ──────────────────────────────────╮  ╭─ ABOUT THIS ─────────────────────╮
+│ ◈ 1 Connect to a computer                  │ │                                   │
+│                                            │ │ Copies this device's login key to │
+│ ▸ 2 Set up a computer                      │ │ the computer, so it lets you in   │
+│                                            │ │ without a password from now on.   │
+│ ◈ 3 Disconnect                             │ │                                   │
+│                                            │ │ It asks for the computer's normal │
+│ ◈ 4 Command line ›                         │ │ password one time. If it asks     │
+│                                            │ │ 'Are you sure you want to         │
+│ ◈ 5 Files ›                                │ │ continue connecting', type yes.   │
+│                                            │ │                                   │
+│ ◈ 6 Permission ›                           │ │ Right now:                        │
+│                                            │ │ Link: not connected               │
+│ ◈ 7 Saved computers & keys                 │ │ Database: UNCONFIGURED            │
+│                                            │ │                                   │
+│ ◈ 8 Database login ›                       │ │                                   │
+│                                            │ │                                   │
+│                                            │ │                                   │
+╰────────────────────────────────────────────╯ ╰───────────────────────────────────╯
+ Tip: Once per computer: after this, no password is needed.
+  ↑/↓  Choose   Enter  Open   b  Back   ?  Help

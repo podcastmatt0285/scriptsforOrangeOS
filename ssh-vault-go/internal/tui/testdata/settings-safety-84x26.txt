@@ -1,0 +1,25 @@
+╭─ ⚙ SETTINGS › SAFETY & ACTIVITY ────────────────────────────────────────────────╮
+│  Check what's going on, read the log, and act if something looks wrong.          │
+│  Computer: none               │ Session: none │ Warnings: 0                      │
+╰──────────────────────────────────────────────────────────────────────────────────╯
+╭─ CHOOSE ──────────────────────────────────╮  ╭─ ABOUT THIS ─────────────────────╮
+│ ◈ 1 Cut every connection now               │ │                                   │
+│                                            │ │ Replaces this device's login key  │
+│ ◈ 2 Check this device ›                    │ │ with a new one. Do it if you      │
+│                                            │ │ think the old one leaked.         │
+│ ◈ 3 Activity log                           │ │                                   │
+│                                            │ │ Computers that knew the old key   │
+│ ◈ 4 Write an incident note                 │ │ will ask for a password again, so │
+│                                            │ │ use Set up a computer (Settings › │
+│ ◈ 5 Block an address                       │ │ My computers) on each one         │
+│                                            │ │ afterwards.                       │
+│ ▸ 6 Make a new login key                   │ │                                   │
+│                                            │ │ Latest events:                    │
+│                                            │ │ None yet.                         │
+│                                            │ │                                   │
+│                                            │ │                                   │
+│                                            │ │                                   │
+│                                            │ │                                   │
+╰────────────────────────────────────────────╯ ╰───────────────────────────────────╯
+ Tip: Afterwards, set up each computer again.
+  ↑/↓  Choose   Enter  Open   b  Back   ?  Help

@@ -67,7 +67,7 @@ func (m *Model) controlTarget(c *Console) (string, bool) {
 	for i, x := range cs {
 		c.Line("  %d. %s (until %s)", i+1, x.Name, x.Until.Format("15:04"))
 	}
-	n, err := strconv.Atoi(strings.TrimSpace(c.Prompt("Control #", "1")))
+	n, err := strconv.Atoi(strings.TrimSpace(c.Prompt("Which number", "1")))
 	if err != nil || n < 1 || n > len(cs) {
 		return "", false
 	}
@@ -77,14 +77,14 @@ func (m *Model) controlTarget(c *Console) (string, bool) {
 // controlShell opens a shell, or a tmux session, on a client.
 func (m *Model) controlShell(c *Console, tmux bool) {
 	e := m.env
-	heading(c, c.T.Primary, pick(tmux, "◈ TMUX ON A CLIENT", "◈ SHELL ON A CLIENT"), true)
+	heading(c, c.T.Primary, pick(tmux, "◈ LASTING COMMAND LINE ON THE OTHER DEVICE (TMUX)", "◈ COMMAND LINE ON THE OTHER DEVICE"), true)
 	peer, ok := m.controlTarget(c)
 	if !ok {
 		return
 	}
 	name := ""
 	if tmux {
-		name = strings.TrimSpace(c.Prompt("tmux session name on "+peer, "vault"))
+		name = strings.TrimSpace(c.Prompt("Name for the lasting command line on "+peer, "vault"))
 		if err := rc.ValidTmuxName(name); err != nil {
 			c.Err("✗ %v", err)
 			return
@@ -173,7 +173,7 @@ func attachTerminal(c *Console, st rc.Stream) (rc.Exit, error) {
 // controlCommand runs one command on a client and shows its output.
 func (m *Model) controlCommand(c *Console) {
 	e := m.env
-	heading(c, c.T.Primary, "◈ ONE COMMAND ON A CLIENT", true)
+	heading(c, c.T.Primary, "◈ ONE COMMAND ON THE OTHER DEVICE", true)
 	peer, ok := m.controlTarget(c)
 	if !ok {
 		return

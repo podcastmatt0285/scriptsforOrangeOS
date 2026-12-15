@@ -16,7 +16,7 @@
          │                                                                │
          │                                                                │
          │  5 wrong in a row locks ssh-vault for 15 minutes.              │
-         │  Esc quits. On the dashboard, press ? for help.                │
+         │  Esc quits. Inside, press ? on any screen for help.            │
          │                                                                │
          ╰────────────────────────────────────────────────────────────────╯
 
