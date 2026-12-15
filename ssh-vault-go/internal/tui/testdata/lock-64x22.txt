@@ -1,0 +1,21 @@
+╭─ ⚙ LOCK OR UNLOCK A FILE ───────────────────────────────────╮
+│  Lock a file with a passphrase so only people who know i...  │
+│  Computer: none               │ Session: none │ Warnings: 0  │
+╰──────────────────────────────────────────────────────────────╯
+╭─ CHOOSE ───────────────────────╮  ╭─ ABOUT THIS ────────────╮
+│ ▸ 1 Lock a file                 │ │                          │
+│                                 │ │ Pick any file and choose │
+│ ◈ 2 Unlock a file               │ │ a passphrase. A locked   │
+│                                 │ │ copy ending in .v512 is  │
+│ ◈ 3 Update old locked files     │ │ saved next to it, safe   │
+│                                 │ │ to send by email, chat   │
+│                                 │ │ or USB.                  │
+│                                 │ │                          │
+│                                 │ │ Tell the other person    │
+│                                 │ │ the passphrase another   │
+│                                 │ │ way, for example by      │
+│                                 │ │ phone.                   │
+│                                 │ │                          │
+╰─────────────────────────────────╯ ╰──────────────────────────╯
+ Tip: Makes a locked copy ending in .v512. The original stay...
+  ↑/↓  Choose   Enter  Open   b  Back   ?  Help

@@ -152,7 +152,7 @@ func (c *Console) Key() string {
 
 // Pause is the bash pause_screen.
 func (c *Console) Pause() {
-	c.Out("\n " + theme.Muted + "Press Enter to return to dashboard..." + theme.Reset)
+	c.Out("\n " + theme.Muted + "Press Enter to go back..." + theme.Reset)
 	c.readLine()
 }
 

@@ -1,0 +1,25 @@
+╭─ ⚙ SETTINGS › LOOK ─────────────────────────────────────────────────────────────╮
+│  How ssh-vault looks on your screen.                                             │
+│  Computer: none               │ Session: none │ Warnings: 0                      │
+╰──────────────────────────────────────────────────────────────────────────────────╯
+╭─ CHOOSE ──────────────────────────────────╮  ╭─ ABOUT THIS ─────────────────────╮
+│ ▸ 1 Colors · orangeos                      │ │                                   │
+│                                            │ │ Four color schemes: OrangeOS,     │
+│ ◈ 2 Symbols · fancy                        │ │ Cyan, Matrix and Crimson. Press   │
+│                                            │ │ Enter until you like one.         │
+│                                            │ │                                   │
+│                                            │ │                                   │
+│                                            │ │                                   │
+│                                            │ │                                   │
+│                                            │ │                                   │
+│                                            │ │                                   │
+│                                            │ │                                   │
+│                                            │ │                                   │
+│                                            │ │                                   │
+│                                            │ │                                   │
+│                                            │ │                                   │
+│                                            │ │                                   │
+│                                            │ │                                   │
+╰────────────────────────────────────────────╯ ╰───────────────────────────────────╯
+ Tip: Each Enter switches to the next color scheme.
+  ↑/↓  Choose   Enter  Open   b  Back   ?  Help

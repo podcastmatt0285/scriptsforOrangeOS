@@ -1,0 +1,21 @@
+╭─ ⚙ SETTINGS › SAFETY & ACTIVITY ────────────────────────────╮
+│  Check what's going on, read the log, and act if somethi...  │
+│  Computer: none               │ Session: none │ Warnings: 0  │
+╰──────────────────────────────────────────────────────────────╯
+╭─ CHOOSE ───────────────────────╮  ╭─ ABOUT THIS ────────────╮
+│ ◈ 1 Cut every connection now    │ │                          │
+│                                 │ │ Replaces this device's   │
+│ ◈ 2 Check this device ›         │ │ login key with a new     │
+│                                 │ │ one. Do it if you think  │
+│ ◈ 3 Activity log                │ │ the old one leaked.      │
+│                                 │ │                          │
+│ ◈ 4 Write an incident note      │ │ Computers that knew the  │
+│                                 │ │ old key will ask for a   │
+│ ◈ 5 Block an address            │ │ password again, so use   │
+│                                 │ │ Set up a computer        │
+│ ▸ 6 Make a new login key        │ │ (Settings › My           │
+│                                 │ │ computers) on each one   │
+│                                 │ │ afterwards.              │
+╰─────────────────────────────────╯ ╰──────────────────────────╯
+ Tip: Afterwards, set up each computer again.
+  ↑/↓  Choose   Enter  Open   b  Back   ?  Help

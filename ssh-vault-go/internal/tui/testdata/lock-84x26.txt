@@ -1,0 +1,25 @@
+╭─ ⚙ LOCK OR UNLOCK A FILE ───────────────────────────────────────────────────────╮
+│  Lock a file with a passphrase so only people who know it can open it.           │
+│  Computer: none               │ Session: none │ Warnings: 0                      │
+╰──────────────────────────────────────────────────────────────────────────────────╯
+╭─ CHOOSE ──────────────────────────────────╮  ╭─ ABOUT THIS ─────────────────────╮
+│ ▸ 1 Lock a file                            │ │                                   │
+│                                            │ │ Pick any file and choose a        │
+│ ◈ 2 Unlock a file                          │ │ passphrase. A locked copy ending  │
+│                                            │ │ in .v512 is saved next to it,     │
+│ ◈ 3 Update old locked files                │ │ safe to send by email, chat or    │
+│                                            │ │ USB.                              │
+│                                            │ │                                   │
+│                                            │ │ Tell the other person the         │
+│                                            │ │ passphrase another way, for       │
+│                                            │ │ example by phone.                 │
+│                                            │ │                                   │
+│                                            │ │                                   │
+│                                            │ │                                   │
+│                                            │ │                                   │
+│                                            │ │                                   │
+│                                            │ │                                   │
+│                                            │ │                                   │
+╰────────────────────────────────────────────╯ ╰───────────────────────────────────╯
+ Tip: Makes a locked copy ending in .v512. The original stays as it is.
+  ↑/↓  Choose   Enter  Open   b  Back   ?  Help

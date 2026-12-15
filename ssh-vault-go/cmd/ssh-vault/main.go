@@ -55,7 +55,7 @@ func run(args []string) int {
 			fmt.Println("Usage: ssh-vault [--dry-run] [--status] [--run] [--version] [--help]")
 			fmt.Println("       ssh-vault v512 seal <file>   seal a file with a passphrase")
 			fmt.Println("       ssh-vault v512 open <file>   open a .v512 file")
-			fmt.Println("Launch it from manage-scripts. Inside, press ? on any dashboard for help.")
+			fmt.Println("Launch it from manage-scripts. Inside, press ? on any screen for help.")
 			return 0
 		default:
 			fmt.Fprintf(os.Stderr, "Unknown option: %s (use --help for usage)\n", a)

@@ -135,7 +135,7 @@ func (m *Model) sessionKey(name string) (tea.Model, tea.Cmd) {
 		}
 		m.sess.code = ""
 		e.Security("DOOR", fmt.Sprintf("Opened a remote control session on UDP %d", e.GatePort()))
-		m.setStatus("✓ Remote control session open. Press a to make a code for the client.")
+		m.setStatus("✓ Remote control session open. Press a to make a code for the person you help.")
 		return m, m.startDoorTick()
 	case "o", "O":
 		if active {
@@ -147,7 +147,7 @@ func (m *Model) sessionKey(name string) (tea.Model, tea.Cmd) {
 		}
 		m.sess.code = ""
 		e.Security("DOOR", fmt.Sprintf("Opened a file transfer session on UDP %d", e.GatePort()))
-		m.setStatus("✓ Session open. Press a to make a code for a client.")
+		m.setStatus("✓ Session open. Press a to make a code for each person.")
 		return m, m.startDoorTick()
 	case "j", "J":
 		if active {
@@ -231,7 +231,7 @@ func (m *Model) addClient(c *Console) {
 	c.Hint("", "Name the device that will join, for example pixel or laptop.",
 		"You get a one-time code for it. Send the code another way,",
 		"for example in a message, and type nothing else with it.")
-	name := strings.TrimSpace(c.Prompt("Client name", ""))
+	name := strings.TrimSpace(c.Prompt("Name for this person (only shown to you)", ""))
 	if name == "" {
 		return
 	}
@@ -260,7 +260,7 @@ func (m *Model) dropClient(c *Console) {
 	for i, x := range cl {
 		c.Line("  %d. %s (%s)", i+1, x.Name, x.State)
 	}
-	n, err := strconv.Atoi(strings.TrimSpace(c.Prompt("Drop which # (their code stops working, or they are cut off)", "")))
+	n, err := strconv.Atoi(strings.TrimSpace(c.Prompt("Remove which number? (their code stops working, or they are cut off)", "")))
 	if err != nil || n < 1 || n > len(cl) {
 		return
 	}
@@ -275,7 +275,7 @@ func (m *Model) dropClient(c *Console) {
 
 func (m *Model) joinWizard(c *Console) {
 	e := m.env
-	heading(c, c.T.Primary, "◈ JOIN A HOST'S SESSION", true)
+	heading(c, c.T.Primary, "◈ JOIN A SESSION WITH A CODE", true)
 	c.Hint("The host's screen shows its address and gate port, and the",
 		"person there made a one-time code for this device.",
 		"Both devices must be on the same network.")
@@ -295,7 +295,7 @@ func (m *Model) joinWizard(c *Console) {
 			c.Line("  %2d. %s", i+1, h)
 		}
 	}
-	entry := strings.TrimSpace(c.Prompt("Host address (as shown on the host, address:port)", ""))
+	entry := strings.TrimSpace(c.Prompt("Address shown on the other device (like 192.168.1.5:41234)", ""))
 	if entry == "" {
 		return
 	}
@@ -305,7 +305,7 @@ func (m *Model) joinWizard(c *Console) {
 	host, port, err := net.SplitHostPort(entry)
 	if err != nil {
 		host = strings.Trim(entry, "[]")
-		port = strings.TrimSpace(c.Prompt("Gate port (shown on the host's screen)", ""))
+		port = strings.TrimSpace(c.Prompt("Port number (the part after : on the other device's screen)", ""))
 	}
 	if pn, err := strconv.Atoi(port); err != nil || pn < 1 || pn > 65535 || host == "" {
 		c.Err("✗ That address or port isn't valid.")
@@ -325,12 +325,12 @@ func (m *Model) joinWizard(c *Console) {
 		return
 	}
 	go run()
-	c.OK("✓ Knocking on %s. Watch the Doors screen for the check code.", host)
+	c.OK("✓ Knocking on %s. Watch the session screen for the check code.", host)
 }
 
 func (m *Model) sendWizard(c *Console) {
 	e := m.env
-	heading(c, c.T.Primary, "◈ SEND A FILE OR FOLDER THROUGH THE DOOR", true)
+	heading(c, c.T.Primary, "◈ SEND A FILE OR FOLDER", true)
 	type target struct {
 		name   string
 		sealed bool
@@ -357,7 +357,7 @@ func (m *Model) sendWizard(c *Console) {
 		for i, t := range targets {
 			c.Line("  %d. %s", i+1, label(t))
 		}
-		n, err := strconv.Atoi(strings.TrimSpace(c.Prompt("Send to #", "1")))
+		n, err := strconv.Atoi(strings.TrimSpace(c.Prompt("Send to which number", "1")))
 		if err != nil || n < 1 || n > len(targets) {
 			return
 		}
@@ -394,10 +394,11 @@ func (m *Model) sendWizard(c *Console) {
 
 func (m *Model) linkWizard(c *Console) {
 	e := m.env
-	heading(c, c.T.Primary, "◈ SEALED LINK TO ANOTHER CLIENT", true)
-	c.Hint("Files over a sealed link pass through the host, but only the two",
-		"clients hold its keys. The host's person is asked to carry it,",
-		"and you both compare five safety words before any file moves.")
+	heading(c, c.T.Primary, "◈ PRIVATE LINK TO ANOTHER GUEST", true)
+	c.Hint("Files over a private link pass through the host, but only you",
+		"two hold its keys, so the host can't read them. The host is asked",
+		"to carry it, and you both compare five safety words before any",
+		"file moves.")
 	others, err := e.SessionOthers()
 	if err != nil {
 		c.Err("✗ %v", err)
@@ -412,12 +413,12 @@ func (m *Model) linkWizard(c *Console) {
 		for i, n := range others {
 			c.Line("  %d. %s", i+1, n)
 		}
-		n, err := strconv.Atoi(strings.TrimSpace(c.Prompt("Link to #", "1")))
+		n, err := strconv.Atoi(strings.TrimSpace(c.Prompt("Link to which number", "1")))
 		if err != nil || n < 1 || n > len(others) {
 			return
 		}
 		peer = others[n-1]
-	} else if strings.ToLower(strings.TrimSpace(c.Prompt("Open a sealed link to "+peer+"? (y/n)", "y"))) != "y" {
+	} else if strings.ToLower(strings.TrimSpace(c.Prompt("Open a private link to "+peer+"? (y/n)", "y"))) != "y" {
 		return
 	}
 	run, err := e.LinkPeer(peer)
@@ -436,18 +437,18 @@ func (m *Model) unlinkWizard(c *Console) {
 	if len(links) == 0 {
 		return
 	}
-	heading(c, c.T.Primary, "◈ CLOSE A SEALED LINK", true)
+	heading(c, c.T.Primary, "◈ CLOSE A PRIVATE LINK", true)
 	peer := links[0].Peer
 	if len(links) > 1 {
 		for i, l := range links {
 			c.Line("  %d. %s", i+1, l.Peer)
 		}
-		n, err := strconv.Atoi(strings.TrimSpace(c.Prompt("Close the sealed link with #", "")))
+		n, err := strconv.Atoi(strings.TrimSpace(c.Prompt("Close the private link with which number", "")))
 		if err != nil || n < 1 || n > len(links) {
 			return
 		}
 		peer = links[n-1].Peer
-	} else if strings.ToLower(strings.TrimSpace(c.Prompt("Close the sealed link with "+peer+"? Its keys are wiped. (y/n)", "n"))) != "y" {
+	} else if strings.ToLower(strings.TrimSpace(c.Prompt("Close the private link with "+peer+"? (y/n)", "n"))) != "y" {
 		return
 	}
 	e.UnlinkPeer(peer, "closed by "+e.S.Device)
@@ -523,10 +524,10 @@ func (m *Model) doorPostgres(c *Console) {
 		return
 	}
 	peer := e.Door.View().Peer
-	remotePG := strings.TrimSpace(c.Prompt("Postgres port on "+peer, "5432"))
-	local := strings.TrimSpace(c.Prompt("Local tunnel port", "15432"))
-	user := config.Clean(c.Prompt("Postgres DB User", e.S.PGUser))
-	name := config.Clean(c.Prompt("Postgres DB Name", e.S.PGName))
+	remotePG := strings.TrimSpace(c.Prompt("Database port on "+peer, "5432"))
+	local := strings.TrimSpace(c.Prompt("Database port on this device", "15432"))
+	user := config.Clean(c.Prompt("Database user name", e.S.PGUser))
+	name := config.Clean(c.Prompt("Database name", e.S.PGName))
 	if !sshx.ValidPort(remotePG) || !sshx.ValidPort(local) {
 		c.Err("✗ One of the port numbers isn't valid.")
 		return
@@ -552,7 +553,7 @@ func (m *Model) doorPostgres(c *Console) {
 		Label: peer + " (door)", Alias: o.HostKeyAlias}
 	e.Security("TUNNEL", fmt.Sprintf("Postgres tunnel through the door to %s on 127.0.0.1:%s", peer, local))
 	c.OK("✓ Postgres on %s is at 127.0.0.1:%s, inside the door.", peer, local)
-	c.Hint("", "Desks 1 and 2 now use this link. It closes with the session.")
+	c.Hint("", "Settings › My computers now uses this link. It closes with the session.")
 }
 
 // --- drawing ---
@@ -563,27 +564,27 @@ func (m *Model) renderSession(c *canvas.Canvas) {
 	v := e.Door.View()
 	active := e.Door.Active()
 
-	role, mode := "NONE", "—"
+	role, mode := "not in one", "—"
 	switch {
 	case v.Host != nil:
-		role, mode = "HOST", modeName(v.Host.Mode())
+		role, mode = "host", modeName(v.Host.Mode())
 	case v.Client != nil:
-		role, mode = "CLIENT", modeName(v.Client.Mode)
+		role, mode = "guest", modeName(v.Client.Mode)
 	case v.Joining:
-		role = "JOINING"
+		role = "joining"
 	}
-	c.Box(0, 0, cols, 4, "⇄ DOORS: SESSIONS ON THIS NETWORK", t.Border, t.Accent)
+	c.Box(0, 0, cols, 4, sessionTitle(v.Mode), t.Border, t.Accent)
 	c.PutSegs(1, 3,
-		seg{Text: "Role: "}, seg{Style: pick(active, theme.OK, theme.Muted), Text: fmt.Sprintf("%-8s", role)},
-		seg{Text: " │ Mode: "}, seg{Style: t.Alt, Text: fmt.Sprintf("%-14s", mode)},
-		seg{Text: " │ Device: "}, seg{Style: theme.White, Text: canvas.Fit(e.S.Device, cols-56)})
+		seg{Text: "You: "}, seg{Style: pick(active, theme.OK, theme.Muted), Text: fmt.Sprintf("%-10s", role)},
+		seg{Text: " │ Kind: "}, seg{Style: t.Alt, Text: fmt.Sprintf("%-14s", mode)},
+		seg{Text: " │ Device: "}, seg{Style: theme.White, Text: canvas.Fit(e.S.Device, cols-54)})
 	if v.Host != nil {
 		c.PutSegs(2, 3,
-			seg{Text: "Gate: "}, seg{Style: t.Primary, Text: localIP() + ":" + strconv.Itoa(v.Host.Port())},
-			seg{Text: " UDP │ Strangers dropped: "}, seg{Style: pick(v.Host.BadPackets() > 0, theme.Warn, theme.OK), Text: fmt.Sprint(v.Host.BadPackets())})
+			seg{Text: "Others join at: "}, seg{Style: t.Primary, Text: localIP() + ":" + strconv.Itoa(v.Host.Port())},
+			seg{Text: " │ Strangers ignored: "}, seg{Style: pick(v.Host.BadPackets() > 0, theme.Warn, theme.OK), Text: fmt.Sprint(v.Host.BadPackets())})
 	} else {
-		c.PutSegs(2, 3, seg{Text: "Keys: "}, seg{Style: t.Primary, Text: "3 holes, new keys per packet"},
-			seg{Text: " │ Inside: "}, seg{Style: t.Alt, Text: pick(v.Mode == door.ModeControl, "remote control", "OpenSSH")})
+		c.PutSegs(2, 3, seg{Text: "Protection: "}, seg{Style: t.Primary, Text: "3 keys, changed as you go"},
+			seg{Text: " │ Nothing kept after it ends"})
 	}
 
 	midH := lines - 7
@@ -591,7 +592,7 @@ func (m *Model) renderSession(c *canvas.Canvas) {
 	rightW := cols - leftW - 1
 	inner := leftW - 4
 	stop := 4 + midH - 1
-	c.Box(4, 0, leftW, midH, pick(v.Host != nil, "PEOPLE IN THIS SESSION", "SESSION"), t.Border, t.Accent)
+	c.Box(4, 0, leftW, midH, pick(v.Host != nil, "PEOPLE IN THIS SESSION", "THIS SESSION"), t.Border, t.Accent)
 	row := 6
 	put := func(style, text string) {
 		if row < stop {
@@ -605,12 +606,12 @@ func (m *Model) renderSession(c *canvas.Canvas) {
 		if m.sess.code != "" && time.Now().Before(m.sess.codeUntil) && m.codeWaiting(v.Host) {
 			put(t.Accent, "Code for "+m.sess.codeFor+" (works once):")
 			put(theme.White, "  "+m.sess.code)
-			put(theme.Muted, "  Expires "+m.sess.codeUntil.Format("15:04:05")+". Send it another way.")
+			put(theme.Muted, "  Works until "+m.sess.codeUntil.Format("15:04:05")+". Give it by phone or chat.")
 			row++
 		}
 		cl := v.Host.Clients()
 		if len(cl) == 0 {
-			put(theme.Muted, "Nobody yet. Press a to make a code for a client.")
+			put(theme.Muted, "Nobody yet. Press a to make a code for someone.")
 		}
 		control := v.Mode == door.ModeControl
 		granted := map[string]core.ControlTarget{}
@@ -643,23 +644,23 @@ func (m *Model) renderSession(c *canvas.Canvas) {
 		}
 		if rs := v.Host.Relays(); len(rs) > 0 {
 			row++
-			put(t.Accent, "Sealed links you carry (you can't read them):")
+			put(t.Accent, "Private links you pass along (you can't read them):")
 			for _, r := range rs {
 				put(theme.Text, fmt.Sprintf("  %s ⇄ %s  →%s ←%s", r.From, r.To,
 					door.HumanSize(r.FromTo), door.HumanSize(r.ToFrom)))
 			}
 		}
-		keys = []string{"a", "Add", "s", "Send", "d", "Drop", "x", "Close", "b", "Back"}
+		keys = []string{"a", "Add person", "s", "Send", "d", "Remove", "x", "End", "b", "Back"}
 		if control {
 			if len(v.Controllable) > 0 {
 				row++
-				put(t.Primary, "h shell  t tmux  c one command")
+				put(t.Primary, "h command line  t lasting one  c one command")
 			}
-			keys = []string{"a", "Add", "h", "Shell", "t", "tmux", "c", "Cmd", "d", "Drop", "x", "Close"}
+			keys = []string{"a", "Add", "h", "Shell", "t", "Lasting", "c", "Command", "d", "Remove", "x", "End"}
 		}
 	case v.Client != nil && active && v.Mode == door.ModeControl:
 		put(theme.OK, "In "+v.Peer+"'s remote control session as "+v.Name+".")
-		put(theme.Muted, "Check code was: "+v.Words)
+		put(theme.Muted, "Check words were: "+v.Words)
 		row++
 		if cv := v.Control; cv.Granted {
 			put(theme.Warn, v.Peer+" may control this device until "+cv.Until.Format("15:04")+".")
@@ -679,16 +680,16 @@ func (m *Model) renderSession(c *canvas.Canvas) {
 		}
 	case v.Client != nil && active:
 		put(theme.OK, "In "+v.Peer+"'s session as "+v.Name+".")
-		put(theme.Muted, "Check code was: "+v.Words)
+		put(theme.Muted, "Check words were: "+v.Words)
 		row++
 		put(theme.Text, fmt.Sprintf("Sent %s, received %s, keys changed %d times.",
 			door.HumanSize(v.Client.Sent.Load()), door.HumanSize(v.Client.Received.Load()), v.Client.Rotations.Load()))
 		if e.Tunnel.Alias != "" {
-			put(theme.Text, "Postgres: 127.0.0.1:"+e.Tunnel.LocalPort+" through the door.")
+			put(theme.Text, "Host's database: 127.0.0.1:"+e.Tunnel.LocalPort+" (through this session).")
 		}
 		if len(v.Links) > 0 {
 			row++
-			put(t.Accent, "Sealed links (only you two hold the keys):")
+			put(t.Accent, "Private links (only you two hold the keys):")
 			for _, l := range v.Links {
 				st, txt := theme.Text, ""
 				switch {
@@ -708,20 +709,22 @@ func (m *Model) renderSession(c *canvas.Canvas) {
 			}
 		}
 		row++
-		put(t.Primary, "s send  l/u link  h shell  g DB  p key")
-		keys = []string{"s", "Send", "l", "Link", "h", "Shell", "g", "DB", "x", "Leave", "b", "Back"}
+		put(t.Primary, "s send  l private link  u close link")
+		put(theme.Muted, "More: h host's command line  g its database")
+		put(theme.Muted, "      p set up login on the host")
+		keys = []string{"s", "Send", "l", "Private link", "x", "Leave", "b", "Back", "?", "Help"}
 	case v.Joining:
 		if v.Words == "" {
-			put(theme.Text, "Knocking on the host's gate…")
+			put(theme.Text, "Contacting the host…")
 			put(theme.Muted, "If nothing happens, check the address, port and code.")
 		} else {
-			put(t.Accent, "Check code:")
+			put(t.Accent, "Check words:")
 			put(theme.White, "  "+v.Words)
 			row++
 			put(theme.Text, "Tell "+v.Peer+"'s person these three words.")
 			put(theme.Muted, "They let you in only if their screen shows the same.")
 		}
-		keys = []string{"x", "Leave", "b", "Back"}
+		keys = []string{"x", "Stop", "b", "Back"}
 	default:
 		switch {
 		case v.JoinErr != nil:
@@ -731,21 +734,21 @@ func (m *Model) renderSession(c *canvas.Canvas) {
 			put(theme.Warn, "! Last session ended: "+v.Ended)
 			row++
 		}
-		put(t.Primary, "o  Host a file transfer session here")
-		put(theme.Muted, "   Others join with a code you make for each one.")
+		put(t.Primary, "o  Start a session on this device")
+		put(theme.Muted, "   You make a one-time code for each person.")
 		row++
-		put(t.Primary, "j  Join a host with its one-time code")
-		put(theme.Muted, "   Same network only, for now.")
+		put(t.Primary, "j  Join a session with a code")
+		put(theme.Muted, "   The host gives you an address and a code.")
 		row++
-		put(t.Primary, "r  Host a remote control session here")
-		put(theme.Muted, "   A client that agrees lets you open a shell on it.")
-		keys = []string{"o", "Host", "r", "Remote", "j", "Join", "b", "Back", "?", "Help"}
+		put(theme.Muted, "Both devices must be on the same Wi-Fi or")
+		put(theme.Muted, "network. Remote control: home item 3.")
+		keys = []string{"o", "Start", "j", "Join", "b", "Back", "?", "Help"}
 		if e.Door != nil {
 			keys = append([]string{"x", "Clear"}, keys...)
 		}
 	}
 
-	c.Box(4, leftW+1, rightW, midH, "TRANSFERS & EVENTS", t.Alt, t.Accent)
+	c.Box(4, leftW+1, rightW, midH, "WHAT'S HAPPENING", t.Alt, t.Accent)
 	rc, ri := leftW+3, rightW-4
 	r := 6
 	xs := e.Door.Transfers()
@@ -808,17 +811,17 @@ func (m *Model) codeWaiting(h *door.Host) bool {
 func (m *Model) sessionHint(v core.DoorView, active bool) string {
 	switch {
 	case v.Host != nil && v.Mode == door.ModeControl:
-		return "A client must agree on its own screen before you can control it."
+		return "The other device must say yes on its own screen before you can control it."
 	case v.Host != nil:
-		return "Each client needs its own code. Nobody can control this host."
+		return "Each person needs their own code. Nobody can control this device."
 	case v.Client != nil && active && v.Mode == door.ModeControl:
-		return "! ends the host's control at once, on any screen."
+		return "Press ! on any screen to end the host's control at once."
 	case v.Client != nil && active:
-		return "Everything here goes through the three-hole door. l links to another client."
+		return "Each file is asked about on both devices. l makes a private link to another guest."
 	case v.Joining:
-		return "The host's person must let you in. x stops waiting."
+		return "Read the check words to the host's person. x stops waiting."
 	}
-	return "A session lasts until it is closed. Keys never outlive it."
+	return "A session lasts until it's closed. Nothing about it is kept afterwards."
 }
 
 func modeName(mode string) string {

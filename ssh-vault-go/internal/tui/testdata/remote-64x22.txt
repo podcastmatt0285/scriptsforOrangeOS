@@ -1,21 +1,21 @@
-╭─ ◈ REMOTE TERMINAL CONTROL DESK ────────────────────────────╮
-│  Target Node: Prompt on Launch       │ Approval Gate: DIRECT
-│  Agent Lock: ForwardAgent=no │ Socket: Direct │ Alerts: 0    │
+╭─ ⚙ REMOTE CONTROL ──────────────────────────────────────────╮
+│  Work on another device from this one, or let someone wo...  │
+│  Computer: none               │ Session: none │ Warnings: 0  │
 ╰──────────────────────────────────────────────────────────────╯
-╭─ REMOTE CONTROL OPERATIONS ─────────────────────────────────╮
-│                                                              │
-│   ◈ Launch Encrypted Interactive Remote Shell (Hardened ...  │
-│                                                              │
-│   ◈ Attach / Create Persistent Remote tmux Session           │
-│                                                              │
-│   ▸ Request Remote Control Authorization (via Postgres Q...  │
-│                                                              │
-│   ◈ Host Approval Gate (Approve / Deny Incoming Control ...  │
-│                                                              │
-│   ◈ Dispatch Single Audited Remote Command                   │
-│                                                              │
-│   ◈ Emergency Revoke & Terminate Remote Sessions             │
-│                                                              │
-╰──────────────────────────────────────────────────────────────╯
- Tip: Ask the host for permission. Only if its gate is ENFOR...
-  ↑/↓  Select   Enter  Launch   b  Back   ?  Help
+╭─ CHOOSE ───────────────────────╮  ╭─ ABOUT THIS ────────────╮
+│ ◈ 1 Get help on this device     │ │                          │
+│                                 │ │ This starts a remote     │
+│ ▸ 2 Help someone else           │ │ control session on this  │
+│                                 │ │ device. Press a to make  │
+│ ◈ 3 Time limits & settings      │ │ a one-time code, and     │
+│                                 │ │ give it to the other     │
+│                                 │ │ person another way, for  │
+│                                 │ │ example by phone.        │
+│                                 │ │                          │
+│                                 │ │ Once they join and say   │
+│                                 │ │ yes, you can open their  │
+│                                 │ │ command line (h), one    │
+│                                 │ │ that keeps running (t),  │
+╰─────────────────────────────────╯ ╰──────────────────────────╯
+ Tip: Starts a session here. The other device must say yes.
+  ↑/↓  Choose   Enter  Open   b  Back   ?  Help

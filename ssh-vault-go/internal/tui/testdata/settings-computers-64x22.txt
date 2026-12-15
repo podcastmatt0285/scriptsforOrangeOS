@@ -1,0 +1,21 @@
+╭─ ⚙ SETTINGS › MY COMPUTERS ─────────────────────────────────╮
+│  Computers you log in to with SSH, the classic way: file...  │
+│  Computer: none               │ Session: none │ Warnings: 0  │
+╰──────────────────────────────────────────────────────────────╯
+╭─ CHOOSE ───────────────────────╮  ╭─ ABOUT THIS ────────────╮
+│ ◈ 1 Connect to a computer       │ │                          │
+│ ▸ 2 Set up a computer           │ │ Copies this device's     │
+│ ◈ 3 Disconnect                  │ │ login key to the         │
+│ ◈ 4 Command line ›              │ │ computer, so it lets you │
+│ ◈ 5 Files ›                     │ │ in without a password    │
+│ ◈ 6 Permission ›                │ │ from now on.             │
+│ ◈ 7 Saved computers & keys      │ │                          │
+│ ◈ 8 Database login ›            │ │ It asks for the          │
+│                                 │ │ computer's normal        │
+│                                 │ │ password one time. If it │
+│                                 │ │ asks 'Are you sure you   │
+│                                 │ │ want to continue         │
+│                                 │ │ connecting', type yes.   │
+╰─────────────────────────────────╯ ╰──────────────────────────╯
+ Tip: Once per computer: after this, no password is needed.
+  ↑/↓  Choose   Enter  Open   b  Back   ?  Help
