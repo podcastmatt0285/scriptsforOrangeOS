@@ -2,11 +2,17 @@
 # CUSTOM_SCRIPT
 # DESC: Clears system caches, purges unneeded packages & residual configs, vacuums logs, trims user/snap/flatpak caches, and safely applies updates.
 # ARGS: --dry-run --no-upgrade
-set -e
+set -eo pipefail
 
 if [ "${MANAGE_SCRIPTS_ACTIVE:-0}" != "1" ]; then
     echo "Error: cleanup must be launched through manage-scripts." >&2
     exit 1
+fi
+
+USER="${USER:-$(id -un 2>/dev/null || echo root)}"
+IS_LIVE_ISO=0
+if [ -d /rofs ] || [ -d /run/live/medium ]; then
+    IS_LIVE_ISO=1
 fi
 
 # ==============================================================================
@@ -42,29 +48,66 @@ for arg in "$@"; do
 done
 
 # ==============================================================================
-# PASTEL 256-COLOR PALETTE
+# COLOR PALETTE & GLYPHS (256-color + 16-color/ASCII Linux console fallback)
 # ==============================================================================
+IS_LINUX_CONSOLE=0
+case "${TERM:-}" in
+    linux|vt*|cons25) IS_LINUX_CONSOLE=1 ;;
+esac
+
 RESET=$'\033[0m'
 BOLD=$'\033[1m'
 DIM=$'\033[2m'
 
-P_LAVENDER=$'\033[38;5;183m'    # Soft Lavender (borders & primary frames)
-P_PINK=$'\033[38;5;218m'        # Pastel Rose Pink (greeting & highlights)
-P_MINT=$'\033[38;5;158m'        # Pastel Mint (success & final status)
-P_SKY=$'\033[38;5;153m'         # Pastel Sky Blue (system stats & info)
-P_PEACH=$'\033[38;5;223m'       # Pastel Peach (package & cache cleanup)
-P_BUTTER=$'\033[38;5;229m'      # Pastel Butter Yellow (updates & logs)
-P_TEXT=$'\033[38;5;253m'        # Soft Off-White
-P_MUTED=$'\033[38;5;245m'       # Soft Gray
+if [ "$IS_LINUX_CONSOLE" -eq 1 ]; then
+    P_LAVENDER=$'\033[35m'
+    P_PINK=$'\033[1;35m'
+    P_MINT=$'\033[1;32m'
+    P_SKY=$'\033[1;36m'
+    P_PEACH=$'\033[33m'
+    P_BUTTER=$'\033[1;33m'
+    P_TEXT=$'\033[37m'
+    P_MUTED=$'\033[1;30m'
 
-BG_BANNER=$'\033[48;5;60m'      # Muted Twilight Lavender-Slate
-BG_PILL_ACTIVE=$'\033[48;5;96;38;5;225;1m'
+    BG_BANNER=$'\033[44m'
+    BG_PILL_ACTIVE=$'\033[45;37;1m'
+
+    G_TL="+" ; G_TR="+" ; G_BL="+" ; G_BR="+"
+    G_H="-"  ; G_H2="=" ; G_V="|"
+    G_STAR="*" ; G_PTR=">" ; G_PLAY=">" ; G_CHK="x" ; G_BUL="-" ; G_WARN="!"
+else
+    P_LAVENDER=$'\033[38;5;183m'    # Soft Lavender (borders & primary frames)
+    P_PINK=$'\033[38;5;218m'        # Pastel Rose Pink (greeting & highlights)
+    P_MINT=$'\033[38;5;158m'        # Pastel Mint (success & final status)
+    P_SKY=$'\033[38;5;153m'         # Pastel Sky Blue (system stats & info)
+    P_PEACH=$'\033[38;5;223m'       # Pastel Peach (package & cache cleanup)
+    P_BUTTER=$'\033[38;5;229m'      # Pastel Butter Yellow (updates & logs)
+    P_TEXT=$'\033[38;5;253m'        # Soft Off-White
+    P_MUTED=$'\033[38;5;245m'       # Soft Gray
+
+    BG_BANNER=$'\033[48;5;60m'      # Muted Twilight Lavender-Slate
+    BG_PILL_ACTIVE=$'\033[48;5;96;38;5;225;1m'
+
+    G_TL="┌" ; G_TR="┐" ; G_BL="└" ; G_BR="┘"
+    G_H="─"  ; G_H2="━" ; G_V="│"
+    G_STAR="✦" ; G_PTR="▸" ; G_PLAY="▶" ; G_CHK="✓" ; G_BUL="•" ; G_WARN="⚠"
+fi
 
 # ==============================================================================
 # LAYOUT & EXECUTION HELPERS
 # ==============================================================================
 TERM_COLS=$(tput cols 2>/dev/null || echo 80)
 [ "$TERM_COLS" -lt 60 ] && TERM_COLS=60
+
+run_priv() {
+    if [ "${EUID:-$(id -u)}" -eq 0 ]; then
+        "$@"
+    elif command -v sudo >/dev/null 2>&1; then
+        sudo "$@"
+    else
+        "$@"
+    fi
+}
 
 repeat_char() {
     local ch="$1"
@@ -91,7 +134,12 @@ fit_text() {
 
 run_cmd() {
     if [ "$DRY_RUN" -eq 1 ]; then
-        printf "  %s[dry-run]%s %s\n" "$P_BUTTER" "$RESET" "$*"
+        local -a display=("$@")
+        if [ "${display[0]:-}" = "run_priv" ]; then
+            display=("${display[@]:1}")
+            [ "${EUID:-$(id -u)}" -ne 0 ] && display=(sudo "${display[@]}")
+        fi
+        printf "  %s[dry-run]%s %s\n" "$P_BUTTER" "$RESET" "${display[*]}"
     else
         "$@"
     fi
@@ -123,7 +171,7 @@ draw_banner() {
     [ "$DRY_RUN" -eq 1 ] && mode_tag+=" [DRY RUN]"
     [ "$NO_UPGRADE" -eq 1 ] && mode_tag+=" [NO UPGRADE]"
 
-    local title="  ✦ SYSTEM CLEANUP & MAINTENANCE$mode_tag"
+    local title="  $G_STAR SYSTEM CLEANUP & MAINTENANCE$mode_tag"
     local right="User: $USER  "
     local gap=$((TERM_COLS - ${#title} - ${#right}))
     [ "$gap" -lt 1 ] && gap=1
@@ -131,7 +179,7 @@ draw_banner() {
     printf "%s%s%s%s" "$BG_BANNER" "$BOLD" "$P_PINK" "$title"
     printf "%*s" "$gap" ""
     printf "%s%s%s\n" "$P_LAVENDER" "$right" "$RESET"
-    printf "%s%s%s\n\n" "$P_LAVENDER" "$(repeat_char "━" "$TERM_COLS")" "$RESET"
+    printf "%s%s%s\n\n" "$P_LAVENDER" "$(repeat_char "$G_H2" "$TERM_COLS")" "$RESET"
 }
 
 draw_box_top() {
@@ -140,7 +188,7 @@ draw_box_top() {
     local box_w=$((TERM_COLS - 4))
     local dash_w=$((box_w - ${#title} - 5))
     [ "$dash_w" -lt 1 ] && dash_w=1
-    printf "  %s┌─ %s%s%s %s┐%s\n" "$color" "$BOLD" "$title" "$color" "$(repeat_char "─" "$dash_w")" "$RESET"
+    printf "  %s%s%s %s%s%s %s%s%s\n" "$color" "$G_TL" "$G_H" "$BOLD" "$title" "$color" "$(repeat_char "$G_H" "$dash_w")" "$G_TR" "$RESET"
 }
 
 draw_box_line() {
@@ -148,13 +196,13 @@ draw_box_line() {
     local text_color="$2"
     local text="$3"
     local inner_w=$((TERM_COLS - 8))
-    printf "  %s│%s  %s%s%s  %s│%s\n" "$color" "$RESET" "$text_color" "$(fit_text "$text" "$inner_w")" "$RESET" "$color" "$RESET"
+    printf "  %s%s%s  %s%s%s  %s%s%s\n" "$color" "$G_V" "$RESET" "$text_color" "$(fit_text "$text" "$inner_w")" "$RESET" "$color" "$G_V" "$RESET"
 }
 
 draw_box_bottom() {
     local color="$1"
     local box_w=$((TERM_COLS - 4))
-    printf "  %s└%s┘%s\n\n" "$color" "$(repeat_char "─" $((box_w - 2)))" "$RESET"
+    printf "  %s%s%s%s%s\n\n" "$color" "$G_BL" "$(repeat_char "$G_H" $((box_w - 2)))" "$G_BR" "$RESET"
 }
 
 draw_section_header() {
@@ -163,7 +211,7 @@ draw_section_header() {
     local title="$3"
     local rule_w=$((TERM_COLS - ${#step} - ${#title} - 10))
     [ "$rule_w" -lt 2 ] && rule_w=2
-    printf "\n  %s%s %s %s  %s%s%s\n" "$BG_PILL_ACTIVE" " $step " "$RESET" "$color$BOLD$title" "$color" "$(repeat_char "─" "$rule_w")" "$RESET"
+    printf "\n  %s%s %s %s  %s%s%s\n" "$BG_PILL_ACTIVE" " $step " "$RESET" "$color$BOLD$title" "$color" "$(repeat_char "$G_H" "$rule_w")" "$RESET"
 }
 
 show_system_snapshot() {
@@ -187,7 +235,7 @@ show_system_snapshot() {
 
 launch_dashboard() {
     local cursor=0
-    local items=("--dry-run      Preview actions without modifying the system" "--no-upgrade   Clean caches & logs only; skip apt upgrade" "▶ Start Cleanup Now")
+    local items=("--dry-run      Preview actions without modifying the system" "--no-upgrade   Clean caches & logs only; skip apt upgrade" "$G_PLAY Start Cleanup Now")
     tput civis 2>/dev/null || true
     trap 'tput cnorm 2>/dev/null || true' EXIT INT TERM
 
@@ -195,44 +243,44 @@ launch_dashboard() {
         draw_banner
         draw_box_top "$P_LAVENDER" "LAUNCH OPTIONS"
         draw_box_line "$P_LAVENDER" "$P_TEXT" "Choose how you'd like to run cleanup today:"
-        draw_box_line "$P_LAVENDER" "$P_MUTED" "Use [↑/↓] to move, [Space] to toggle flags, [Enter] to start, [Q] to quit."
+        draw_box_line "$P_LAVENDER" "$P_MUTED" "Use [Up/Down] to move, [Space] to toggle flags, [Enter] to start, [Q] to quit."
         draw_box_bottom "$P_LAVENDER"
 
         for i in 0 1 2; do
             local prefix="   "
             local mark=""
             if [ "$i" -eq 0 ]; then
-                [ "$DRY_RUN" -eq 1 ] && mark="${P_MINT}[✓]${RESET} " || mark="${P_MUTED}[ ]${RESET} "
+                [ "$DRY_RUN" -eq 1 ] && mark="${P_MINT}[$G_CHK]${RESET} " || mark="${P_MUTED}[ ]${RESET} "
             elif [ "$i" -eq 1 ]; then
-                [ "$NO_UPGRADE" -eq 1 ] && mark="${P_MINT}[✓]${RESET} " || mark="${P_MUTED}[ ]${RESET} "
+                [ "$NO_UPGRADE" -eq 1 ] && mark="${P_MINT}[$G_CHK]${RESET} " || mark="${P_MUTED}[ ]${RESET} "
             else
-                mark="${P_PINK}✦${RESET}   "
+                mark="${P_PINK}${G_STAR}${RESET}   "
             fi
 
             if [ "$i" -eq "$cursor" ]; then
-                printf "  %s%s ▸ %s%s %s\n" "$BG_PILL_ACTIVE" "$P_PINK" "$mark" "${items[$i]}" "$RESET"
+                printf "  %s%s %s %s%s %s\n" "$BG_PILL_ACTIVE" "$P_PINK" "$G_PTR" "$mark" "${items[$i]}" "$RESET"
             else
                 printf "  %s   %s%s%s%s\n" "$prefix" "$mark" "$P_TEXT" "${items[$i]}" "$RESET"
             fi
         done
 
         echo ""
-        read -rsn1 key
+        IFS= read -rsn1 key || exit 0
         if [[ $key == $'\x1b' ]]; then
-            read -rsn2 -t 0.05 key2
+            IFS= read -rsn2 -t 0.05 key2 || key2=""
             if [[ $key2 == "[A" ]]; then
-                ((cursor--))
-                [ "$cursor" -lt 0 ] && cursor=2
+                cursor=$(( (cursor + 2) % 3 ))
             elif [[ $key2 == "[B" ]]; then
-                ((cursor++))
-                [ "$cursor" -gt 2 ] && cursor=0
+                cursor=$(( (cursor + 1) % 3 ))
+            elif [[ -z "$key2" ]]; then
+                tput cnorm 2>/dev/null || true
+                clear
+                exit 0
             fi
         elif [[ $key == "k" || $key == "K" ]]; then
-            ((cursor--))
-            [ "$cursor" -lt 0 ] && cursor=2
+            cursor=$(( (cursor + 2) % 3 ))
         elif [[ $key == "j" || $key == "J" ]]; then
-            ((cursor++))
-            [ "$cursor" -gt 2 ] && cursor=0
+            cursor=$(( (cursor + 1) % 3 ))
         elif [[ $key == " " ]]; then
             if [ "$cursor" -eq 0 ]; then
                 DRY_RUN=$((1 - DRY_RUN))
@@ -272,6 +320,9 @@ draw_box_line "$P_LAVENDER" "$P_TEXT" "Have a nice day! Be kind plz."
 if [ "$DRY_RUN" -eq 1 ]; then
     draw_box_line "$P_LAVENDER" "$P_BUTTER" "Mode: Dry-run enabled (no changes will be made)."
 fi
+if [ "$IS_LIVE_ISO" -eq 1 ]; then
+    draw_box_line "$P_LAVENDER" "$P_BUTTER" "Live ISO detected: skipping APT package purges and upgrades."
+fi
 draw_box_bottom "$P_LAVENDER"
 
 # Step 1: Initial Snapshot
@@ -282,16 +333,22 @@ show_system_snapshot "$P_SKY" "BEFORE CLEANUP"
 
 # Step 2: Package Caches & Residual Configs
 draw_section_header "$P_PEACH" "STEP 2/5" "Cleaning Package Caches & Residual Configs"
-echo -e "  ${P_MUTED}Running apt-get clean & autoremove...${RESET}\n"
-run_cmd sudo apt-get clean
-run_cmd sudo apt-get autoremove --purge -y
-
-mapfile -t rc_pkgs < <(dpkg -l 2>/dev/null | awk '/^rc/{print $2}')
-if [ "${#rc_pkgs[@]}" -gt 0 ]; then
-    echo -e "\n  ${P_PEACH}Purging ${#rc_pkgs[@]} residual config package(s): ${rc_pkgs[*]}${RESET}"
-    run_cmd sudo apt-get purge -y "${rc_pkgs[@]}"
+if [ "$IS_LIVE_ISO" -eq 1 ]; then
+    echo -e "  ${P_MUTED}Skipped on live ISO (root filesystem resets on reboot).${RESET}"
+elif ! command -v apt-get >/dev/null 2>&1; then
+    echo -e "  ${P_MUTED}apt-get not available on this system; skipping.${RESET}"
 else
-    echo -e "  ${P_MUTED}No residual config packages found.${RESET}"
+    echo -e "  ${P_MUTED}Running apt-get clean & autoremove...${RESET}\n"
+    run_cmd run_priv apt-get clean
+    run_cmd run_priv apt-get autoremove --purge -y
+
+    mapfile -t rc_pkgs < <(dpkg -l 2>/dev/null | awk '/^rc/{print $2}')
+    if [ "${#rc_pkgs[@]}" -gt 0 ]; then
+        echo -e "\n  ${P_PEACH}Purging ${#rc_pkgs[@]} residual config package(s): ${rc_pkgs[*]}${RESET}"
+        run_cmd run_priv apt-get purge -y "${rc_pkgs[@]}"
+    else
+        echo -e "  ${P_MUTED}No residual config packages found.${RESET}"
+    fi
 fi
 
 # Step 3: Journal Logs, User Thumbnails, Snap & Flatpak
@@ -299,45 +356,45 @@ draw_section_header "$P_LAVENDER" "STEP 3/5" "Vacuuming Logs & Caches (Journal /
 echo ""
 
 if command -v journalctl >/dev/null 2>&1; then
-    echo -e "  ${P_LAVENDER}• Trimming systemd journal logs older than 7 days...${RESET}"
+    echo -e "  ${P_LAVENDER}${G_BUL} Trimming systemd journal logs older than 7 days...${RESET}"
     if [ "$DRY_RUN" -eq 1 ]; then
-        sudo journalctl --disk-usage 2>/dev/null || true
+        run_priv journalctl --disk-usage 2>/dev/null || true
     else
-        sudo journalctl --vacuum-time=7d
+        run_priv journalctl --vacuum-time=7d || true
     fi
 fi
 
-if [ -d "$HOME/.cache" ]; then
+if [ -n "${HOME:-}" ] && [ "$HOME" != "/" ] && [ -d "$HOME/.cache" ]; then
     cache_size=$(du -sh "$HOME/.cache" 2>/dev/null | cut -f1)
-    echo -e "  ${P_LAVENDER}• User ~/.cache size: ${P_TEXT}${cache_size}${RESET}"
+    echo -e "  ${P_LAVENDER}${G_BUL} User ~/.cache size: ${P_TEXT}${cache_size}${RESET}"
 fi
 
-if [ -d "$HOME/.cache/thumbnails" ]; then
+if [ -n "${HOME:-}" ] && [ "$HOME" != "/" ] && [ -d "$HOME/.cache/thumbnails" ]; then
     thumb_size=$(du -sh "$HOME/.cache/thumbnails" 2>/dev/null | cut -f1)
-    echo -e "  ${P_LAVENDER}• Clearing thumbnail cache (${thumb_size})...${RESET}"
+    echo -e "  ${P_LAVENDER}${G_BUL} Clearing thumbnail cache (${thumb_size})...${RESET}"
     if [ "$DRY_RUN" -eq 1 ]; then
         echo -e "  ${P_BUTTER}[dry-run]${RESET} rm -rf \"$HOME/.cache/thumbnails\"/*"
     else
-        rm -rf "$HOME/.cache/thumbnails"/*
+        rm -rf "${HOME:?}/.cache/thumbnails"/*
     fi
 fi
 
 if command -v flatpak >/dev/null 2>&1; then
-    echo -e "  ${P_LAVENDER}• Removing unused Flatpak runtimes...${RESET}"
-    run_cmd flatpak uninstall --unused -y
+    echo -e "  ${P_LAVENDER}${G_BUL} Removing unused Flatpak runtimes...${RESET}"
+    run_cmd flatpak uninstall --unused -y || true
 fi
 
 if command -v snap >/dev/null 2>&1; then
     mapfile -t old_snaps < <(LANG=C snap list --all 2>/dev/null | awk '/disabled/{print $1 ":" $3}')
     if [ "${#old_snaps[@]}" -gt 0 ]; then
-        echo -e "  ${P_LAVENDER}• Removing ${#old_snaps[@]} disabled Snap revision(s)...${RESET}"
+        echo -e "  ${P_LAVENDER}${G_BUL} Removing ${#old_snaps[@]} disabled Snap revision(s)...${RESET}"
         for item in "${old_snaps[@]}"; do
             snap_name="${item%%:*}"
             snap_rev="${item##*:}"
-            run_cmd sudo snap remove "$snap_name" --revision="$snap_rev"
+            run_cmd run_priv snap remove "$snap_name" --revision="$snap_rev"
         done
     else
-        echo -e "  ${P_MUTED}• No disabled Snap revisions found.${RESET}"
+        echo -e "  ${P_MUTED}${G_BUL} No disabled Snap revisions found.${RESET}"
     fi
 fi
 
@@ -345,14 +402,21 @@ fi
 draw_section_header "$P_BUTTER" "STEP 4/5" "Checking for System Updates"
 if [ "$NO_UPGRADE" -eq 1 ]; then
     echo -e "  ${P_MUTED}Skipped (--no-upgrade flag set).${RESET}"
+elif [ "$IS_LIVE_ISO" -eq 1 ]; then
+    echo -e "  ${P_MUTED}Skipped on live ISO (changes do not persist across reboots).${RESET}"
+elif ! command -v apt >/dev/null 2>&1; then
+    echo -e "  ${P_MUTED}apt not available on this system; skipping.${RESET}"
 else
     echo -e "  ${P_MUTED}Refreshing package lists and applying upgrades...${RESET}\n"
     if [ "$DRY_RUN" -eq 1 ]; then
-        run_cmd sudo apt update
+        run_cmd run_priv apt update
         run_cmd apt list --upgradable
     else
-        sudo apt update | grep --color=always -E 'Hit|Get|Err|Reading|$'
-        sudo apt upgrade -y
+        if run_priv apt update | grep --color=always -E 'Hit|Get|Err|Reading|$'; then
+            run_priv apt upgrade -y
+        else
+            echo -e "  ${P_BUTTER}${G_WARN} Could not reach package repositories (offline?) — skipping upgrades.${RESET}"
+        fi
     fi
 fi
 
@@ -370,7 +434,7 @@ draw_box_top "$P_MINT" "ALL DONE"
 draw_box_line "$P_MINT" "$P_MINT$BOLD" "Hey, $USER!!! We're all done."
 draw_box_line "$P_MINT" "$P_SKY$BOLD" "Root Disk Space Reclaimed: $RECLAIMED_STR"
 if [ -f /var/run/reboot-required ]; then
-    draw_box_line "$P_MINT" "$P_PINK$BOLD" "⚠ Notice: A system reboot is recommended to finish updates."
+    draw_box_line "$P_MINT" "$P_PINK$BOLD" "$G_WARN Notice: A system reboot is recommended to finish updates."
 else
     draw_box_line "$P_MINT" "$P_TEXT" "No reboot required. Caches cleared and system is up to date."
 fi

@@ -6,7 +6,9 @@
 package paths
 
 import (
+	"fmt"
 	"os"
+	"os/user"
 	"path/filepath"
 )
 
@@ -46,9 +48,18 @@ type Paths struct {
 }
 
 // Default returns the paths for the current user, honouring the XDG
-// variables the same way the bash version did.
+// variables the same way the bash version did. Short-lived runtime files
+// (such as the classic-mode SSH key) prefer a RAM-backed tmpfs directory
+// when available.
 func Default() Paths {
-	home, _ := os.UserHomeDir()
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		if u, uerr := user.Current(); uerr == nil && u.HomeDir != "" {
+			home = u.HomeDir
+		} else {
+			home = "/root"
+		}
+	}
 	cfg := os.Getenv("XDG_CONFIG_HOME")
 	if cfg == "" {
 		cfg = filepath.Join(home, ".config")
@@ -57,12 +68,39 @@ func Default() Paths {
 	if data == "" {
 		data = filepath.Join(home, ".local", "share")
 	}
-	return New(filepath.Join(cfg, "ssh-vault"), filepath.Join(data, "ssh-vault"))
+	cfgDir := filepath.Join(cfg, "ssh-vault")
+	dataDir := filepath.Join(data, "ssh-vault")
+	return NewWithRunDir(cfgDir, dataDir, defaultRunDir(dataDir))
+}
+
+func defaultRunDir(dataDir string) string {
+	if rt := os.Getenv("XDG_RUNTIME_DIR"); rt != "" {
+		if fi, err := os.Stat(rt); err == nil && fi.IsDir() {
+			return filepath.Join(rt, "ssh-vault")
+		}
+	}
+	if fi, err := os.Stat("/dev/shm"); err == nil && fi.IsDir() {
+		dir := filepath.Join("/dev/shm", fmt.Sprintf("ssh-vault-%d", os.Getuid()))
+		if err := os.MkdirAll(dir, 0o700); err == nil {
+			if lfi, lerr := os.Lstat(dir); lerr == nil && lfi.Mode().IsDir() && lfi.Mode()&os.ModeSymlink == 0 {
+				_ = os.Chmod(dir, 0o700)
+				return dir
+			}
+		}
+	}
+	return filepath.Join(dataDir, "run")
 }
 
 // New builds the paths under the given config and data folders.
 func New(configDir, dataDir string) Paths {
-	run := filepath.Join(dataDir, "run")
+	return NewWithRunDir(configDir, dataDir, filepath.Join(dataDir, "run"))
+}
+
+// NewWithRunDir builds the paths with an explicit runtime directory.
+func NewWithRunDir(configDir, dataDir, run string) Paths {
+	if run == "" {
+		run = filepath.Join(dataDir, "run")
+	}
 	return Paths{
 		ConfigDir: configDir,
 		DataDir:   dataDir,

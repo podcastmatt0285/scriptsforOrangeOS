@@ -31,7 +31,8 @@ import (
 // raised later without breaking old files.
 const (
 	DefaultTime    = 3
-	DefaultMemory  = 64 * 1024 // KiB = 64 MiB
+	DefaultMemory  = 64 * 1024  // KiB = 64 MiB
+	MaxMemory      = 512 * 1024 // KiB = 512 MiB (guards low-RAM kiosks against OOM DoS)
 	DefaultThreads = 4
 	saltLen        = 16
 	keyLen         = 32
@@ -116,7 +117,7 @@ func parseHeader(b []byte) (*header, []byte, error) {
 	h.Threads = p[8]
 	copy(h.Salt[:], p[9:9+saltLen])
 	copy(h.Nonce[:], p[9+saltLen:headerLen])
-	if h.Time == 0 || h.Time > 64 || h.Memory < 8*1024 || h.Memory > 4*1024*1024 || h.Threads == 0 {
+	if h.Time == 0 || h.Time > 64 || h.Memory < 8*1024 || h.Memory > MaxMemory || h.Threads == 0 {
 		return nil, nil, errors.New("vault file has impossible settings")
 	}
 	return h, b[len(magic)+headerLen:], nil
@@ -183,6 +184,7 @@ func Open(path string, pass []byte) (*Vault, error) {
 	key := deriveKey(pass, h)
 	aead, err := chacha20poly1305.NewX(key)
 	if err != nil {
+		wipe(key)
 		return nil, err
 	}
 	pt, err := aead.Open(nil, h.Nonce[:], ct, raw[:len(magic)+headerLen])

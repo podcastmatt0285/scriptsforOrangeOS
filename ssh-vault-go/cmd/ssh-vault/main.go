@@ -9,6 +9,8 @@
 package main
 
 import (
+	"bytes"
+	"crypto/subtle"
 	"errors"
 	"fmt"
 	"os"
@@ -24,6 +26,7 @@ import (
 	"github.com/podcastmatt0285/scriptsforOrangeOS/ssh-vault-go/internal/telemetry"
 	"github.com/podcastmatt0285/scriptsforOrangeOS/ssh-vault-go/internal/tui"
 	"github.com/podcastmatt0285/scriptsforOrangeOS/ssh-vault-go/internal/v512"
+	"github.com/podcastmatt0285/scriptsforOrangeOS/ssh-vault-go/internal/vault"
 )
 
 func main() { os.Exit(run(os.Args[1:])) }
@@ -115,15 +118,16 @@ func door1State(env *core.Env) string {
 	return "NOT SET UP (open the app to choose a passphrase)"
 }
 
-// readSecret reads a passphrase from the terminal without echo, or a line
-// from standard input when it is not a terminal.
-func readSecret(label string) (string, error) {
+// readSecretBytes reads a passphrase from the terminal without echo, or a
+// line from standard input when it is not a terminal. Callers should wipe
+// the returned slice with vault.Wipe once finished.
+func readSecretBytes(label string) ([]byte, error) {
 	fmt.Fprint(os.Stderr, label+": ")
 	fd := int(os.Stdin.Fd())
 	if term.IsTerminal(fd) {
 		b, err := term.ReadPassword(fd)
 		fmt.Fprintln(os.Stderr)
-		return string(b), err
+		return b, err
 	}
 	var line []byte
 	buf := make([]byte, 1)
@@ -134,7 +138,7 @@ func readSecret(label string) (string, error) {
 		}
 		line = append(line, buf[0])
 	}
-	return strings.TrimRight(string(line), "\r"), nil
+	return bytes.TrimRight(line, "\r"), nil
 }
 
 // v512Command is "ssh-vault v512 seal|open <file>".
@@ -154,19 +158,21 @@ func v512Command(args []string) int {
 			fmt.Fprintln(os.Stderr, "Error: already exists:", out)
 			return 1
 		}
-		p1, err := readSecret(fmt.Sprintf("Sealing passphrase (at least %d characters)", v512.MinSealPass))
+		p1, err := readSecretBytes(fmt.Sprintf("Sealing passphrase (at least %d characters)", v512.MinSealPass))
+		defer vault.Wipe(p1)
 		if err != nil {
 			return 1
 		}
-		p2, err := readSecret("Type it again")
+		p2, err := readSecretBytes("Type it again")
+		defer vault.Wipe(p2)
 		if err != nil {
 			return 1
 		}
-		if p1 != p2 {
+		if subtle.ConstantTimeCompare(p1, p2) != 1 {
 			fmt.Fprintln(os.Stderr, "Error: the two passphrases didn't match.")
 			return 1
 		}
-		if err := v512.Seal(in, out, []byte(p1)); err != nil {
+		if err := v512.Seal(in, out, p1); err != nil {
 			fmt.Fprintln(os.Stderr, "Error:", err)
 			return 1
 		}
@@ -190,11 +196,12 @@ func v512Command(args []string) int {
 		fmt.Fprintln(os.Stderr, "Error: already exists:", out)
 		return 1
 	}
-	pw, err := readSecret("Passphrase")
+	pw, err := readSecretBytes("Passphrase")
+	defer vault.Wipe(pw)
 	if err != nil {
 		return 1
 	}
-	if err := v512.Open(in, out, []byte(pw)); err != nil {
+	if err := v512.Open(in, out, pw); err != nil {
 		if errors.Is(err, v512.ErrWrongPass) {
 			fmt.Fprintln(os.Stderr, "Error: wrong passphrase, or the file was changed.")
 		} else {

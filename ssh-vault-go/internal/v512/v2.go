@@ -39,7 +39,7 @@ const (
 	v2HeaderLen  = 8 + 4 + 4 + 1 + v2SaltLen + v2PrefixLen
 	v2Chunk      = 64 * 1024
 	MinSealPass  = 8
-	maxV2Memory  = 1024 * 1024 // 1 GiB, a sanity limit when reading
+	maxV2Memory  = 512 * 1024 // 512 MiB, protects low-RAM kiosks against OOM DoS
 	maxV2Time    = 64
 	tagOverhead  = chacha20poly1305.Overhead
 	chunkSealLen = v2Chunk + tagOverhead
@@ -131,6 +131,7 @@ func Seal(infile, outfile string, pass []byte) (err error) {
 	}
 	r := bufio.NewReaderSize(in, v2Chunk+1)
 	buf := make([]byte, v2Chunk)
+	defer wipe(buf)
 	out := make([]byte, 0, chunkSealLen)
 	for i := uint64(0); ; i++ {
 		n, rerr := io.ReadFull(r, buf)
@@ -151,7 +152,6 @@ func Seal(infile, outfile string, pass []byte) (err error) {
 			break
 		}
 	}
-	wipe(buf)
 	if err = w.Flush(); err != nil {
 		return err
 	}
@@ -208,6 +208,7 @@ func Open(infile, outfile string, pass []byte) (err error) {
 	w := bufio.NewWriter(tmp)
 	buf := make([]byte, chunkSealLen)
 	plain := make([]byte, 0, v2Chunk)
+	defer func() { wipe(plain[:cap(plain)]) }()
 	for i := uint64(0); ; i++ {
 		n, rerr := io.ReadFull(r, buf)
 		if rerr != nil && rerr != io.ErrUnexpectedEOF {
@@ -233,8 +234,10 @@ func Open(infile, outfile string, pass []byte) (err error) {
 			break
 		}
 	}
-	wipe(plain[:cap(plain)])
 	if err = w.Flush(); err != nil {
+		return err
+	}
+	if err = tmp.Sync(); err != nil {
 		return err
 	}
 	if err = tmp.Close(); err != nil {

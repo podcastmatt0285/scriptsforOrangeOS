@@ -231,12 +231,16 @@ func home() string {
 	return "/"
 }
 
-// env is this device's environment for remote programs, with TERM set.
+// env is this device's environment for remote programs, with TERM set and
+// kiosk/launcher/database secrets stripped.
 func env(term string) []string {
 	out := []string{"TERM=" + term, "SSH_VAULT_REMOTE=1"}
 	for _, kv := range os.Environ() {
 		if strings.HasPrefix(kv, "TERM=") || strings.HasPrefix(kv, "SSH_VAULT_REMOTE=") ||
-			strings.HasPrefix(kv, "TMUX=") || strings.HasPrefix(kv, "TMUX_PANE=") {
+			strings.HasPrefix(kv, "TMUX=") || strings.HasPrefix(kv, "TMUX_PANE=") ||
+			strings.HasPrefix(kv, "MANAGE_SCRIPTS_ACTIVE=") ||
+			strings.HasPrefix(kv, "ORANGEOS_PRE_OS=") ||
+			strings.HasPrefix(kv, "PGPASSWORD=") {
 			continue
 		}
 		out = append(out, kv)

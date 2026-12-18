@@ -2,8 +2,9 @@
 # LOCKER ROOM - The official OrangeOS script manager (full-screen CLI)
 
 APP_NAME="scriptsfororangeos"
-APP_VERSION="0.3.4"
+APP_VERSION="0.4.0"
 GITHUB_REPO="podcastmatt0285/scriptsforOrangeOS"
+HOME="${HOME:-/root}"
 LIB_DIR="${PREFIX:-/usr}/lib/scriptsfororangeos"
 SCRIPT_DIR="/usr/local/bin"
 USER_BIN_DIR="$HOME/.local/bin"
@@ -11,14 +12,17 @@ STORE_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/manage-scripts/store"
 STORE_CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/manage-scripts/store.conf"
 DOC_DIR="${PREFIX:-/usr}/share/doc/scriptsfororangeos"
 DOC_CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/manage-scripts/docs"
-DRAFT_DIR="$HOME/.incomplete_scripts"
 SELF_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 SKIP_UPDATE_CHECK=0
-mkdir -p "$DRAFT_DIR"
+PRE_OS_MODE="${ORANGEOS_PRE_OS:-0}"
 
 for arg in "$@"; do
     case "$arg" in
         --no-update-check)
+            SKIP_UPDATE_CHECK=1
+            ;;
+        --pre-os)
+            PRE_OS_MODE=1
             SKIP_UPDATE_CHECK=1
             ;;
         --version|-v)
@@ -27,72 +31,204 @@ for arg in "$@"; do
             ;;
         --help|-h)
             echo "Locker Room, the official OrangeOS script manager"
-            echo "Usage: manage-scripts [--no-update-check] [--version] [--help]"
+            echo "Usage: manage-scripts [--pre-os] [--no-update-check] [--version] [--help]"
             exit 0
             ;;
     esac
 done
 
+[ "$PRE_OS_MODE" = "1" ] && SKIP_UPDATE_CHECK=1
+
 # ==============================================================================
-# COLOR PALETTE (256-color ANSI)
+# COLOR PALETTE & GLYPHS (256-color ANSI + 16-color/ASCII Linux Console fallback)
 # ==============================================================================
+IS_LINUX_CONSOLE=0
+case "${TERM:-}" in
+    linux|vt*|cons25) IS_LINUX_CONSOLE=1 ;;
+esac
+
 RESET=$'\033[0m'
 BOLD=$'\033[1m'
 DIM=$'\033[2m'
 
-# Foreground colors
-C_BORDER=$'\033[38;5;39m'       # Electric Cyan-Blue
-C_BORDER_DIM=$'\033[38;5;240m'  # Subtle Slate
-C_TITLE=$'\033[1;38;5;51m'      # Bright Aqua
-C_SUBTITLE=$'\033[38;5;117m'    # Soft Sky Blue
-C_LIVE=$'\033[1;38;5;84m'       # Emerald Green
-C_LIVE_DIM=$'\033[38;5;78m'     # Muted Green
-C_DRAFT=$'\033[1;38;5;214m'     # Warm Amber
-C_DRAFT_DIM=$'\033[38;5;179m'   # Muted Gold
-C_NEW=$'\033[1;38;5;141m'       # Violet
-C_TEXT=$'\033[38;5;252m'        # Crisp Light Gray
-C_MUTED=$'\033[38;5;244m'       # Muted Gray
-C_PATH=$'\033[38;5;183m'        # Lavender
-C_ERR=$'\033[1;38;5;203m'       # Coral Red
-C_KEY=$'\033[1;38;5;221m'       # Bright Yellow
+if [ "$IS_LINUX_CONSOLE" -eq 1 ]; then
+    # Crisp 16-color ANSI palette for Linux virtual console (tty1)
+    C_BORDER=$'\033[36m'
+    C_BORDER_DIM=$'\033[1;30m'
+    C_TITLE=$'\033[1;36m'
+    C_SUBTITLE=$'\033[36m'
+    C_LIVE=$'\033[1;32m'
+    C_LIVE_DIM=$'\033[32m'
+    C_WARN=$'\033[1;33m'
+    C_TEXT=$'\033[37m'
+    C_MUTED=$'\033[1;30m'
+    C_PATH=$'\033[35m'
+    C_ERR=$'\033[1;31m'
+    C_KEY=$'\033[1;33m'
 
-# Background bars
-BG_HEADER=$'\033[48;5;24m'      # Deep Ocean Blue
-BG_FOOTER=$'\033[48;5;235m'     # Dark Charcoal
-BG_SEL=$'\033[48;5;25m'         # Vibrant Selection Blue
-BG_SEL_TEXT=$'\033[1;38;5;255m' # Pure White Bold
-BG_BADGE_LIVE=$'\033[48;5;22;38;5;84;1m'
-BG_BADGE_DRAFT=$'\033[48;5;94;38;5;220;1m'
-BG_BADGE_NEW=$'\033[48;5;54;38;5;183;1m'
+    BG_HEADER=$'\033[44m'
+    BG_FOOTER=$'\033[40m'
+    BG_SEL=$'\033[44m'
+    BG_SEL_TEXT=$'\033[1;37m'
+    BG_BADGE_LIVE=$'\033[42;30;1m'
+
+    G_TL="+" ; G_TR="+" ; G_BL="+" ; G_BR="+"
+    G_ML="+" ; G_MR="+" ; G_H="-"  ; G_H2="=" ; G_V="|"
+    G_PTR=">" ; G_DOT="*" ; G_RING="-" ; G_DIA="*"
+    G_CHK="x" ; G_PLAY=">" ; G_SEP="|" ; G_CHEV=">"
+else
+    # 256-color ANSI palette
+    C_BORDER=$'\033[38;5;39m'       # Electric Cyan-Blue
+    C_BORDER_DIM=$'\033[38;5;240m'  # Subtle Slate
+    C_TITLE=$'\033[1;38;5;51m'      # Bright Aqua
+    C_SUBTITLE=$'\033[38;5;117m'    # Soft Sky Blue
+    C_LIVE=$'\033[1;38;5;84m'       # Emerald Green
+    C_LIVE_DIM=$'\033[38;5;78m'     # Muted Green
+    C_WARN=$'\033[1;38;5;214m'      # Warm Amber
+    C_TEXT=$'\033[38;5;252m'        # Crisp Light Gray
+    C_MUTED=$'\033[38;5;244m'       # Muted Gray
+    C_PATH=$'\033[38;5;183m'        # Lavender
+    C_ERR=$'\033[1;38;5;203m'       # Coral Red
+    C_KEY=$'\033[1;38;5;221m'       # Bright Yellow
+
+    BG_HEADER=$'\033[48;5;24m'      # Deep Ocean Blue
+    BG_FOOTER=$'\033[48;5;235m'     # Dark Charcoal
+    BG_SEL=$'\033[48;5;25m'         # Vibrant Selection Blue
+    BG_SEL_TEXT=$'\033[1;38;5;255m' # Pure White Bold
+    BG_BADGE_LIVE=$'\033[48;5;22;38;5;84;1m'
+
+    G_TL="┌" ; G_TR="┐" ; G_BL="└" ; G_BR="┘"
+    G_ML="├" ; G_MR="┤" ; G_H="─"  ; G_H2="━" ; G_V="│"
+    G_PTR="▸" ; G_DOT="●" ; G_RING="○" ; G_DIA="◆"
+    G_CHK="✓" ; G_PLAY="▶" ; G_SEP="│" ; G_CHEV="›"
+fi
 
 # ==============================================================================
-# TERMINAL / TUI LIFECYCLE
+# TERMINAL / TUI LIFECYCLE & SAFETY HELPERS
 # ==============================================================================
 IN_ALT_SCREEN=0
 
+run_priv() {
+    if [ "${EUID:-$(id -u)}" -eq 0 ]; then
+        "$@"
+    elif command -v sudo >/dev/null 2>&1; then
+        sudo "$@"
+    else
+        "$@"
+    fi
+}
+
+kv_get() {
+    local file="$1" key="$2"
+    [ -r "$file" ] || return 0
+    awk -F= -v k="$key" '$1 == k { sub(/^[^=]*=/, ""); print; exit }' "$file" 2>/dev/null || true
+}
+
+kv_has() {
+    local file="$1" key="$2"
+    [ -r "$file" ] || return 1
+    awk -F= -v k="$key" 'BEGIN { found=0 } $1 == k { found=1; exit } END { exit (found ? 0 : 1) }' "$file" 2>/dev/null
+}
+
+kv_set() {
+    local file="$1" key="$2" val="$3" tmp
+    tmp=$(mktemp "${file}.tmp.XXXXXX") || return 1
+    if [ -r "$file" ]; then
+        awk -F= -v k="$key" '$1 != k { print }' "$file" > "$tmp" 2>/dev/null || true
+    fi
+    printf "%s=%s\n" "$key" "$val" >> "$tmp"
+    mv "$tmp" "$file"
+}
+
+is_trusted_download_url() {
+    case "$1" in
+        https://github.com/*|https://objects.githubusercontent.com/*|https://release-assets.githubusercontent.com/*)
+            return 0
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
 enter_tui() {
     if [ "$IN_ALT_SCREEN" -eq 0 ]; then
-        tput smcup 2>/dev/null
-        tput civis 2>/dev/null
+        tput smcup 2>/dev/null || true
+        tput civis 2>/dev/null || true
         IN_ALT_SCREEN=1
     fi
 }
 
 leave_tui() {
     if [ "$IN_ALT_SCREEN" -eq 1 ]; then
-        tput cnorm 2>/dev/null
-        tput rmcup 2>/dev/null
+        tput cnorm 2>/dev/null || true
+        tput rmcup 2>/dev/null || true
         IN_ALT_SCREEN=0
     fi
 }
 
-cleanup_exit() {
+cleanup_on_exit() {
     declare -F splash_cleanup >/dev/null && splash_cleanup
     leave_tui
-    exit 0
 }
 
-trap cleanup_exit EXIT INT TERM
+cleanup_exit() {
+    local rc="${1:-0}"
+    cleanup_on_exit
+    exit "$rc"
+}
+
+trap cleanup_on_exit EXIT
+trap 'cleanup_exit 130' INT
+trap 'cleanup_exit 143' TERM
+
+confirm_and_reboot() {
+    get_term_size
+    tput clear
+    draw_top_bar "System Power" "Reboot"
+
+    local box_w=$((TERM_COLS - 10))
+    [ "$box_w" -gt 64 ] && box_w=64
+    [ "$box_w" -lt 40 ] && box_w=40
+    local inner_w=$((box_w - 4))
+    local pad_left=$(( (TERM_COLS - box_w) / 2 ))
+    [ "$pad_left" -lt 1 ] && pad_left=1
+    local margin
+    margin=$(printf "%*s" "$pad_left" "")
+
+    local top_row=$(( TERM_LINES / 2 - 4 ))
+    [ "$top_row" -lt 4 ] && top_row=4
+
+    tput cup "$top_row" 0
+    printf "%s%s%s%s %sREBOOT DEVICE%s %s%s%s\n" \
+        "$margin" "$C_BORDER" "$G_TL" "$G_H" "$C_WARN" "$C_BORDER" \
+        "$(repeat_char "$G_H" $((box_w - 18)))" "$G_TR" "$RESET"
+    printf "%s%s%s%s %s %s%s%s\n" \
+        "$margin" "$C_BORDER" "$G_V" "$RESET" \
+        "$(fit_text "Are you sure you want to reboot this device now?" "$inner_w")" \
+        "$C_BORDER" "$G_V" "$RESET"
+    printf "%s%s%s%s %s %s%s%s\n" \
+        "$margin" "$C_BORDER" "$G_V" "$RESET" \
+        "$(fit_text "Press [Y] to reboot, or any other key to cancel." "$inner_w")" \
+        "$C_BORDER" "$G_V" "$RESET"
+    printf "%s%s%s%s%s%s\n" \
+        "$margin" "$C_BORDER" "$G_BL" "$(repeat_char "$G_H" $((box_w - 2)))" "$G_BR" "$RESET"
+
+    draw_bottom_bar "[Y] Confirm Reboot   [N / Esc] Cancel"
+
+    local ans=""
+    IFS= read -rsn1 ans </dev/tty || ans=""
+    if [[ "$ans" == "y" || "$ans" == "Y" ]]; then
+        cleanup_on_exit
+        printf "\nRebooting device...\n"
+        if command -v systemctl >/dev/null 2>&1; then
+            run_priv systemctl reboot || run_priv reboot
+        else
+            run_priv reboot
+        fi
+        exit 0
+    fi
+}
 
 get_term_size() {
     TERM_COLS=$(tput cols 2>/dev/null || echo 80)
@@ -134,12 +270,26 @@ get_live_scripts() {
         local pkg_scan_dir="$LIB_DIR"
         [ ! -d "$pkg_scan_dir" ] && pkg_scan_dir="$SELF_DIR"
 
-        grep -l "CUSTOM_SCRIPT" "$USER_BIN_DIR"/* "$SCRIPT_DIR"/* "$pkg_scan_dir"/* "$STORE_DIR"/* 2>/dev/null | while read -r file; do
-            local name
-            name=$(basename "$file")
-            if [ -x "$file" ] && [ "$name" != "manage-scripts" ] && [ "$name" != "build-deb.sh" ]; then
-                echo "$name"
-            fi
+        local dir file name fsize
+        for dir in "$USER_BIN_DIR" "$SCRIPT_DIR" "$pkg_scan_dir" "$STORE_DIR"; do
+            [ -d "$dir" ] || continue
+            for file in "$dir"/*; do
+                [ -f "$file" ] && [ -x "$file" ] || continue
+                name=$(basename "$file")
+                [ "$name" = "manage-scripts" ] || [ "$name" = "build-deb.sh" ] && continue
+                if is_compiled_program "$file"; then
+                    if [ "$dir" = "$STORE_DIR" ]; then
+                        grep -a -m 1 -q "CUSTOM_SCRIPT" "$file" 2>/dev/null && echo "$name"
+                    else
+                        fsize=$(wc -c < "$file" 2>/dev/null || echo 99999999)
+                        if [ "$fsize" -lt 26214400 ] && grep -a -m 1 -q "CUSTOM_SCRIPT" "$file" 2>/dev/null; then
+                            echo "$name"
+                        fi
+                    fi
+                else
+                    head -c 4096 "$file" 2>/dev/null | grep -a -q "CUSTOM_SCRIPT" && echo "$name"
+                fi
+            done
         done
     } | sort -u
 }
@@ -177,14 +327,21 @@ edit_live_script() {
     local name
     name=$(basename "$full_path")
 
+    [ "$PRE_OS_MODE" = "1" ] && return 0
+
     leave_tui
-    if is_compiled_program "$full_path"; then
-        echo -e "\n ${C_DRAFT}Note:${RESET} $name is a compiled program, so it has no script to edit here."
+    if ! command -v nano >/dev/null 2>&1; then
+        echo -e "\n ${C_WARN}Note:${RESET} nano is not installed on this system."
+        printf " Press Enter to return..."
+        local wait_reply
+        read -r wait_reply
+    elif is_compiled_program "$full_path"; then
+        echo -e "\n ${C_WARN}Note:${RESET} $name is a compiled program, so it has no script to edit here."
         printf " Press Enter to return..."
         local wait_reply
         read -r wait_reply
     elif is_packaged_path "$full_path"; then
-        echo -e "\n ${C_DRAFT}Note:${RESET} $full_path is package-managed ($LIB_DIR) and will be overwritten on updates."
+        echo -e "\n ${C_WARN}Note:${RESET} $full_path is package-managed ($LIB_DIR) and will be overwritten on updates."
         printf " Copy to %s/%s to customize? [y/N]: " "$USER_BIN_DIR" "$name"
         local reply
         read -r reply
@@ -192,20 +349,14 @@ edit_live_script() {
             mkdir -p "$USER_BIN_DIR"
             cp "$full_path" "$USER_BIN_DIR/$name"
             chmod +x "$USER_BIN_DIR/$name"
-            nano "$USER_BIN_DIR/$name"
+            nano -R "$USER_BIN_DIR/$name"
         fi
     elif [ -w "$full_path" ]; then
-        nano "$full_path"
+        nano -R "$full_path"
     else
-        sudo nano "$full_path"
+        run_priv nano -R "$full_path"
     fi
     enter_tui
-}
-
-get_draft_scripts() {
-    grep -l "CUSTOM_SCRIPT" "$DRAFT_DIR"/* 2>/dev/null | while read -r file; do
-        basename "$file"
-    done | sort
 }
 
 get_script_description() {
@@ -556,7 +707,7 @@ refresh_doc_cache() {
                 continue
             fi
             # Only store scripts that are installed.
-            grep -q -E "^${name}=" "$STORE_DIR/.versions" 2>/dev/null || continue
+            kv_has "$STORE_DIR/.versions" "$name" || continue
             queued[$name]=1
             jobs+=("$name|$readme")
         done < <(get_store_doc_entries "$reg_json"; get_store_doc_entries "$local_json")
@@ -595,11 +746,11 @@ show_instructions_reader() {
         [ "$last" -gt "$total" ] && last=$total
 
         tput clear
-        draw_top_bar "Instructions  ›  $name" "$((total == 0 ? 0 : top + 1))-$last/$total"
+        draw_top_bar "Instructions  $G_CHEV  $name" "$((total == 0 ? 0 : top + 1))-$last/$total"
 
         local title="INSTRUCTIONS ($src)"
         tput cup 3 0
-        printf "%s%s┌─ %s%s%s %s┐%s\n" "$margin" "$C_BORDER" "$C_TITLE" "$title" "$C_BORDER" "$(repeat_char "─" $((box_w - 5 - ${#title})))" "$RESET"
+        printf "%s%s%s%s %s%s%s %s%s%s\n" "$margin" "$C_BORDER" "$G_TL" "$G_H" "$C_TITLE" "$title" "$C_BORDER" "$(repeat_char "$G_H" $((box_w - 5 - ${#title})))" "$G_TR" "$RESET"
         local r idx kind text
         for ((r = 0; r < view; r++)); do
             idx=$((top + r))
@@ -610,17 +761,17 @@ show_instructions_reader() {
                 text="${lines[$idx]#*$'\t'}"
             fi
             instr_style "$kind"
-            printf "%s%s│%s %s%s%s %s│%s\n" \
-                "$margin" "$C_BORDER" "$RESET" \
+            printf "%s%s%s%s %s%s%s %s%s%s\n" \
+                "$margin" "$C_BORDER" "$G_V" "$RESET" \
                 "$INSTR_STYLE" "$(fit_text "$text" $((box_w - 4)))" "$RESET" \
-                "$C_BORDER" "$RESET"
+                "$C_BORDER" "$G_V" "$RESET"
         done
-        printf "%s%s└%s┘%s\n" "$margin" "$C_BORDER" "$(repeat_char "─" $((box_w - 2)))" "$RESET"
+        printf "%s%s%s%s%s%s\n" "$margin" "$C_BORDER" "$G_BL" "$(repeat_char "$G_H" $((box_w - 2)))" "$G_BR" "$RESET"
 
-        draw_bottom_bar "[↑/↓ or j/k] Scroll   [Space/PgDn] Page Down   [B/PgUp] Page Up   [g/G] Top/End   [Esc / Q] Back"
+        draw_bottom_bar "[Up/Down or j/k] Scroll   [Space/PgDn] Page Down   [B/PgUp] Page Up   [g/G] Top/End   [Esc / Q] Back"
 
         local key key2 key3
-        IFS= read -rsn1 key
+        IFS= read -rsn1 key || return
         if [[ $key == $'\x1b' ]]; then
             read -rsn2 -t 0.05 key2
             case "$key2" in
@@ -699,26 +850,26 @@ run_script_with_args() {
     while true; do
         get_term_size
         tput clear
-        draw_top_bar "Run Options  ›  $script_name" "Select Flags"
+        draw_top_bar "Run Options  $G_CHEV  $script_name" "Select Flags"
 
         local box_w=$((TERM_COLS - 6))
         local inner_w=$((box_w - 4))
         local margin="   "
 
         tput cup 3 0
-        printf "%s%s┌─ %sEXECUTION ARGUMENTS%s %s┐%s\n" "$margin" "$C_BORDER" "$C_TITLE" "$C_BORDER" "$(repeat_char "─" $((box_w - 24)))" "$RESET"
-        printf "%s%s│%s  %s%s %s│%s\n" "$margin" "$C_BORDER" "$RESET" "$C_TEXT" "$(fit_text "Toggle optional flags for $script_name, then run:" $((inner_w - 2)))" "$C_BORDER" "$RESET"
-        printf "%s%s└%s┘%s\n\n" "$margin" "$C_BORDER" "$(repeat_char "─" $((box_w - 2)))" "$RESET"
+        printf "%s%s%s%s %sEXECUTION ARGUMENTS%s %s%s%s\n" "$margin" "$C_BORDER" "$G_TL" "$G_H" "$C_TITLE" "$C_BORDER" "$(repeat_char "$G_H" $((box_w - 24)))" "$G_TR" "$RESET"
+        printf "%s%s%s%s  %s%s %s%s%s\n" "$margin" "$C_BORDER" "$G_V" "$RESET" "$C_TEXT" "$(fit_text "Toggle optional flags for $script_name, then run:" $((inner_w - 2)))" "$C_BORDER" "$G_V" "$RESET"
+        printf "%s%s%s%s%s%s\n\n" "$margin" "$C_BORDER" "$G_BL" "$(repeat_char "$G_H" $((box_w - 2)))" "$G_BR" "$RESET"
 
         for ((i = 0; i < arg_count; i++)); do
             local mark="[ ]"
             local m_color="$C_MUTED"
             if [ "${arg_enabled[$i]}" -eq 1 ]; then
-                mark="[✓]"
+                mark="[$G_CHK]"
                 m_color="$C_LIVE"
             fi
             if [ "$i" -eq "$cursor" ]; then
-                printf "%s  %s%s ▸ %s %s %s\n" "$margin" "$BG_SEL" "$BG_SEL_TEXT" "$mark" "$(fit_text "${avail_args[$i]}" $((box_w - 14)))" "$RESET"
+                printf "%s  %s%s %s %s %s %s\n" "$margin" "$BG_SEL" "$BG_SEL_TEXT" "$G_PTR" "$mark" "$(fit_text "${avail_args[$i]}" $((box_w - 14)))" "$RESET"
             else
                 printf "%s    %s%s%s %s%s%s\n" "$margin" "$m_color" "$mark" "$RESET" "$C_TEXT" "${avail_args[$i]}" "$RESET"
             fi
@@ -726,14 +877,14 @@ run_script_with_args() {
 
         echo ""
         if [ "$cursor" -eq "$arg_count" ]; then
-            printf "%s  %s%s ▸ ▶ Run Pipeline Now %s\n" "$margin" "$BG_SEL" "$BG_SEL_TEXT" "$RESET"
+            printf "%s  %s%s %s %s Run Pipeline Now %s\n" "$margin" "$BG_SEL" "$BG_SEL_TEXT" "$G_PTR" "$G_PLAY" "$RESET"
         else
-            printf "%s    %s▶ Run Pipeline Now%s\n" "$margin" "$C_LIVE" "$RESET"
+            printf "%s    %s%s Run Pipeline Now%s\n" "$margin" "$C_LIVE" "$G_PLAY" "$RESET"
         fi
 
-        draw_bottom_bar "[↑/↓] Move   [Space] Toggle Flag   [Enter] Toggle / Run   [Esc / Q] Cancel"
+        draw_bottom_bar "[Up/Down] Move   [Space] Toggle Flag   [Enter] Toggle / Run   [Esc / Q] Cancel"
 
-        read -rsn1 key
+        IFS= read -rsn1 key || return
         if [[ $key == $'\x1b' ]]; then
             read -rsn2 -t 0.05 key2
             if [[ $key2 == "[A" ]]; then
@@ -782,7 +933,7 @@ draw_top_bar() {
     local right_badge="$2"
     tput cup 0 0
 
-    local left_txt="  ◆ LOCKER ROOM  │  $subtitle"
+    local left_txt="  $G_DIA LOCKER ROOM  $G_SEP  $subtitle"
     local right_txt="$right_badge  "
     # Keep the bar on one line: drop the badge, then shorten the subtitle.
     if [ $(( ${#left_txt} + ${#right_txt} + 2 )) -gt "$TERM_COLS" ]; then
@@ -797,7 +948,7 @@ draw_top_bar() {
     printf "%s%s%s\n" "$C_SUBTITLE" "$right_txt" "$RESET"
 
     # Thin accent rule
-    printf "%s%s%s\n" "$C_BORDER" "$(repeat_char "━" "$TERM_COLS")" "$RESET"
+    printf "%s%s%s\n" "$C_BORDER" "$(repeat_char "$G_H2" "$TERM_COLS")" "$RESET"
 }
 
 draw_bottom_bar() {
@@ -810,249 +961,33 @@ draw_bottom_bar() {
 }
 
 # ==============================================================================
-# TEMPLATE WIZARD (FULL-SCREEN)
-# ==============================================================================
-generate_template_wizard() {
-    get_term_size
-    tput clear
-    draw_top_bar "Template Blueprint Generator" "Target: $DRAFT_DIR"
-
-    local box_w=$((TERM_COLS - 8))
-    [ "$box_w" -gt 90 ] && box_w=90
-    local inner_w=$((box_w - 4))
-    local pad_left=$(( (TERM_COLS - box_w) / 2 ))
-    local margin
-    margin=$(printf "%*s" "$pad_left" "")
-
-    tput cup 4 0
-    printf "%s%s┌─ %sNEW SCRIPT BLUEPRINT%s %s┐%s\n" "$margin" "$C_BORDER" "$C_NEW" "$C_BORDER" "$(repeat_char "─" $((box_w - 25)))" "$RESET"
-    printf "%s%s│%s %s %s│%s\n" "$margin" "$C_BORDER" "$RESET" "$(fit_text "Creates a pastel full-screen script blueprint ready for manage-scripts." "$inner_w")" "$C_BORDER" "$RESET"
-    printf "%s%s└%s┘%s\n\n" "$margin" "$C_BORDER" "$(repeat_char "─" $((box_w - 2)))" "$RESET"
-
-    tput cnorm 2>/dev/null
-
-    printf "%s  %s1. Script Name%s %s(lowercase letters, numbers, - or _):%s\n" "$margin" "$C_TITLE" "$RESET" "$C_MUTED" "$RESET"
-    printf "%s     %s▸ %s" "$margin" "$C_LIVE" "$RESET"
-    read -r raw_name
-
-    local system_name
-    system_name=$(printf "%s" "$raw_name" | tr "[:upper:]" "[:lower:]" | tr "[:space:]" "-" | tr -cd "a-z0-9_-")
-    if [ -z "$system_name" ]; then
-        tput civis 2>/dev/null
-        printf "\n%s  %s✖ Cancelled: Name cannot be blank or invalid.%s\n" "$margin" "$C_ERR" "$RESET"
-        draw_bottom_bar "[Enter] Return to Dashboard"
-        read -r
-        return
-    fi
-
-    local target_path="$DRAFT_DIR/$system_name"
-    if [ -e "$target_path" ] || [ -e "$USER_BIN_DIR/$system_name" ] || [ -e "$SCRIPT_DIR/$system_name" ] || [ -e "$LIB_DIR/$system_name" ]; then
-        printf "\n%s  %s⚠ Warning: '%s' already exists.%s Overwrite draft? [y/N]: " "$margin" "$C_DRAFT" "$system_name" "$RESET"
-        read -r confirm_overwrite
-        if [[ ! "$confirm_overwrite" =~ ^[Yy]$ ]]; then
-            tput civis 2>/dev/null
-            printf "\n%s  %s✖ Cancelled: Existing script preserved.%s\n" "$margin" "$C_MUTED" "$RESET"
-            draw_bottom_bar "[Enter] Return to Dashboard"
-            read -r
-            return
-        fi
-    fi
-
-    printf "\n%s  %s2. Short Description%s %s(optional):%s\n" "$margin" "$C_TITLE" "$RESET" "$C_MUTED" "$RESET"
-    printf "%s     %s▸ %s" "$margin" "$C_LIVE" "$RESET"
-    read -r system_desc
-    [[ -z "$system_desc" ]] && system_desc="Custom user-defined blueprint template."
-
-    printf "\n%s  %s3. Optional CLI Flags%s %s(space-separated, e.g. --dry-run --verbose, or Enter for none):%s\n" "$margin" "$C_TITLE" "$RESET" "$C_MUTED" "$RESET"
-    printf "%s     %s▸ %s" "$margin" "$C_LIVE" "$RESET"
-    read -r system_args
-    system_args=$(echo "$system_args" | xargs 2>/dev/null || echo "$system_args")
-
-    tput civis 2>/dev/null
-
-    local upper_name
-    upper_name=$(printf "%s" "$system_name" | tr "[:lower:]-_" "[:upper:]  ")
-
-    {
-        printf "#!/bin/bash\n"
-        printf "# CUSTOM_SCRIPT\n"
-        printf "# DESC: %s\n" "$system_desc"
-        [ -n "$system_args" ] && printf "# ARGS: %s\n" "$system_args"
-        printf "set -e\n\n"
-        printf "SCRIPT_TITLE=%q\n" "$upper_name"
-        printf "SCRIPT_DESC=%q\n" "$system_desc"
-    } > "$target_path"
-
-    cat >> "$target_path" <<'TEMPLATE_EOF'
-
-# ==============================================================================
-# CLI FLAGS (auto-parsed from # ARGS:)
-# ==============================================================================
-DRY_RUN=0
-VERBOSE=0
-EXTRA_ARGS=()
-
-for arg in "$@"; do
-    case "$arg" in
-        --dry-run|-n) DRY_RUN=1 ;;
-        --verbose|-v) VERBOSE=1 ;;
-        --run)        ;;
-        --help|-h)
-            echo "Usage: $(basename "$0") [--dry-run] [--verbose] [--help]"
-            exit 0
-            ;;
-        *)
-            EXTRA_ARGS+=("$arg")
-            ;;
-    esac
-done
-
-# ==============================================================================
-# PASTEL 256-COLOR PALETTE & FULL-SCREEN HELPERS
-# ==============================================================================
-RESET=$'\033[0m'
-BOLD=$'\033[1m'
-P_LAVENDER=$'\033[38;5;183m'
-P_PINK=$'\033[38;5;218m'
-P_MINT=$'\033[38;5;158m'
-P_SKY=$'\033[38;5;153m'
-P_PEACH=$'\033[38;5;223m'
-P_BUTTER=$'\033[38;5;229m'
-P_TEXT=$'\033[38;5;253m'
-P_MUTED=$'\033[38;5;245m'
-BG_BANNER=$'\033[48;5;60m'
-BG_PILL=$'\033[48;5;96;38;5;225;1m'
-
-TERM_COLS=$(tput cols 2>/dev/null || echo 80)
-[ "$TERM_COLS" -lt 60 ] && TERM_COLS=60
-
-repeat_char() {
-    local ch="$1" count="$2" out
-    [ "$count" -le 0 ] && return
-    printf -v out "%*s" "$count" ""
-    printf "%s" "${out// /$ch}"
-}
-
-fit_text() {
-    local text="$1" width="$2"
-    [ "$width" -le 0 ] && return
-    if [ "${#text}" -gt "$width" ]; then
-        [ "$width" -gt 3 ] && text="${text:0:$((width - 3))}..." || text="${text:0:$width}"
-    fi
-    printf "%-*s" "$width" "$text"
-}
-
-draw_banner() {
-    clear
-    local mode=""
-    [ "$DRY_RUN" -eq 1 ] && mode+=" [DRY RUN]"
-    local left="  ✦ ${SCRIPT_TITLE}${mode}"
-    local right="User: $USER  "
-    local gap=$((TERM_COLS - ${#left} - ${#right}))
-    [ "$gap" -lt 1 ] && gap=1
-    printf "%s%s%s%s%*s%s%s%s\n" "$BG_BANNER" "$BOLD" "$P_PINK" "$left" "$gap" "" "$P_LAVENDER" "$right" "$RESET"
-    printf "%s%s%s\n\n" "$P_LAVENDER" "$(repeat_char "━" "$TERM_COLS")" "$RESET"
-}
-
-draw_box_top() {
-    local color="$1" title="$2"
-    local dash_w=$((TERM_COLS - ${#title} - 9))
-    [ "$dash_w" -lt 1 ] && dash_w=1
-    printf "  %s┌─ %s%s%s %s┐%s\n" "$color" "$BOLD" "$title" "$color" "$(repeat_char "─" "$dash_w")" "$RESET"
-}
-
-draw_box_line() {
-    local color="$1" text_color="$2" text="$3"
-    printf "  %s│%s  %s%s%s  %s│%s\n" "$color" "$RESET" "$text_color" "$(fit_text "$text" $((TERM_COLS - 8)))" "$RESET" "$color" "$RESET"
-}
-
-draw_box_bottom() {
-    local color="$1"
-    printf "  %s└%s┘%s\n\n" "$color" "$(repeat_char "─" $((TERM_COLS - 6)))" "$RESET"
-}
-
-draw_section() {
-    local color="$1" step="$2" title="$3"
-    local rule_w=$((TERM_COLS - ${#step} - ${#title} - 10))
-    [ "$rule_w" -lt 2 ] && rule_w=2
-    printf "\n  %s %s %s  %s%s%s %s%s%s\n\n" "$BG_PILL" "$step" "$RESET" "$color$BOLD" "$title" "$RESET" "$color" "$(repeat_char "─" "$rule_w")" "$RESET"
-}
-
-run_cmd() {
-    if [ "$DRY_RUN" -eq 1 ]; then
-        printf "  %s[dry-run]%s %s\n" "$P_BUTTER" "$RESET" "$*"
-    else
-        "$@"
-    fi
-}
-
-# ==============================================================================
-# OPENING BANNER & GREETING
-# ==============================================================================
-draw_banner
-draw_box_top "$P_LAVENDER" "STARTING PIPELINE"
-draw_box_line "$P_LAVENDER" "$P_PINK$BOLD" "$SCRIPT_DESC"
-[ "$DRY_RUN" -eq 1 ] && draw_box_line "$P_LAVENDER" "$P_BUTTER" "Mode: Dry-run enabled (no changes will be made)."
-draw_box_bottom "$P_LAVENDER"
-
-# ==============================================================================
-# >>> PASTE / WRITE YOUR SCRIPT COMMANDS BETWEEN THESE LINES <<<
-# ==============================================================================
-
-draw_section "$P_SKY" "STEP 1" "Main Task"
-echo -e "  ${P_TEXT}Replace this block with your commands.${RESET}"
-echo -e "  ${P_MUTED}Tip: Use 'run_cmd your_command' to support --dry-run automatically.${RESET}"
-
-# ==============================================================================
-# <<< END OF YOUR SCRIPT COMMANDS >>>
-# ==============================================================================
-
-# ==============================================================================
-# CLOSING SUMMARY
-# ==============================================================================
-echo ""
-draw_box_top "$P_MINT" "ALL DONE"
-draw_box_line "$P_MINT" "$P_MINT$BOLD" "Hey, $USER! ${SCRIPT_TITLE} completed successfully."
-draw_box_bottom "$P_MINT"
-TEMPLATE_EOF
-
-    chmod +x "$target_path"
-    printf "\n%s  %s✓ Created blueprint:%s %s%s%s\n" "$margin" "$C_LIVE" "$RESET" "$C_PATH" "$target_path" "$RESET"
-    printf "%s  %sOpen in nano now? [Y/n]:%s " "$margin" "$C_TITLE" "$RESET"
-    tput cnorm 2>/dev/null
-    read -r open_now
-    tput civis 2>/dev/null
-    if [[ -z "$open_now" || "$open_now" =~ ^[Yy]$ ]]; then
-        leave_tui
-        nano "$target_path"
-        enter_tui
-    fi
-}
-
-# ==============================================================================
 # INDIVIDUAL SCRIPT CONTROL PANEL (FULL-SCREEN)
 # ==============================================================================
 manage_individual_script() {
     local script_name="$1"
-    local is_draft="$2"
     local full_path
-    if [ "$is_draft" == "true" ]; then
-        full_path="$DRAFT_DIR/$script_name"
-    else
-        full_path=$(resolve_live_path "$script_name")
-    fi
+    full_path=$(resolve_live_path "$script_name")
 
     local sub_selected=0
     local sub_options=()
-    if [ "$is_draft" == "true" ]; then
-        sub_options=("Publish to Live (/usr/local/bin)" "Edit Source (nano)" "Show Full System Path" "Return to Dashboard")
-    elif is_packaged_path "$full_path"; then
-        sub_options=("Run Pipeline" "Customize Copy (~/.local/bin)" "Show Full System Path" "Return to Dashboard")
-    elif [ -w "$full_path" ]; then
-        sub_options=("Run Pipeline" "Edit Source (nano)" "Show Full System Path" "Return to Dashboard")
-    else
-        sub_options=("Run Pipeline" "Edit Source (sudo nano)" "Show Full System Path" "Return to Dashboard")
+    local sub_actions=()
+    sub_options+=("Run Pipeline")
+    sub_actions+=("run")
+    if [ "$PRE_OS_MODE" != "1" ]; then
+        if is_packaged_path "$full_path"; then
+            sub_options+=("Customize Copy (~/.local/bin)")
+        elif [ -w "$full_path" ]; then
+            sub_options+=("Edit Source (nano)")
+        else
+            sub_options+=("Edit Source (sudo nano)")
+        fi
+        sub_actions+=("edit")
     fi
+    sub_options+=("Show Full System Path")
+    sub_actions+=("path")
+    sub_options+=("Return to Dashboard")
+    sub_actions+=("back")
+    local opt_count=${#sub_options[@]}
 
     while true; do
         local script_desc
@@ -1064,65 +999,61 @@ manage_individual_script() {
 
             local status_badge="[LIVE]"
             local badge_style="$BG_BADGE_LIVE"
-            if [ "$is_draft" == "true" ]; then
-                status_badge="[DRAFT]"
-                badge_style="$BG_BADGE_DRAFT"
-            fi
 
-            draw_top_bar "Control Panel  ›  $script_name" "$status_badge"
+            draw_top_bar "Control Panel  $G_CHEV  $script_name" "$status_badge"
 
             local box_w=$((TERM_COLS - 6))
             local inner_w=$((box_w - 4))
             local margin="   "
 
             tput cup 3 0
-            printf "%s%s┌─ %sTARGET DETAILS%s %s┐%s\n" "$margin" "$C_BORDER" "$C_TITLE" "$C_BORDER" "$(repeat_char "─" $((box_w - 19)))" "$RESET"
+            printf "%s%s%s%s %sTARGET DETAILS%s %s%s%s\n" "$margin" "$C_BORDER" "$G_TL" "$G_H" "$C_TITLE" "$C_BORDER" "$(repeat_char "$G_H" $((box_w - 19)))" "$G_TR" "$RESET"
 
             # Target & badge
-            printf "%s%s│%s  %s %s %s %s│%s\n" \
-                "$margin" "$C_BORDER" "$RESET" \
+            printf "%s%s%s%s  %s %s %s %s%s%s\n" \
+                "$margin" "$C_BORDER" "$G_V" "$RESET" \
                 "$badge_style $status_badge $RESET" \
                 "$C_TEXT$BOLD" \
                 "$(fit_text "$script_name" $((inner_w - ${#status_badge} - 5)))" \
-                "$C_BORDER" "$RESET"
+                "$C_BORDER" "$G_V" "$RESET"
 
             # Path
-            printf "%s%s│%s  %sPath:%s %s%s %s│%s\n" \
-                "$margin" "$C_BORDER" "$RESET" \
+            printf "%s%s%s%s  %sPath:%s %s%s %s%s%s\n" \
+                "$margin" "$C_BORDER" "$G_V" "$RESET" \
                 "$C_MUTED" "$RESET" \
                 "$C_PATH" "$(fit_text "$full_path" $((inner_w - 8)))" \
-                "$C_BORDER" "$RESET"
+                "$C_BORDER" "$G_V" "$RESET"
 
-            printf "%s%s├%s┤%s\n" "$margin" "$C_BORDER" "$(repeat_char "─" $((box_w - 2)))" "$RESET"
+            printf "%s%s%s%s%s%s\n" "$margin" "$C_BORDER" "$G_ML" "$(repeat_char "$G_H" $((box_w - 2)))" "$G_MR" "$RESET"
 
             # Description wrapped
-            printf "%s%s│%s  %s%s %s│%s\n" "$margin" "$C_BORDER" "$RESET" "$C_SUBTITLE" "$(fit_text "Description:" $((inner_w - 2)))" "$C_BORDER" "$RESET"
+            printf "%s%s%s%s  %s%s %s%s%s\n" "$margin" "$C_BORDER" "$G_V" "$RESET" "$C_SUBTITLE" "$(fit_text "Description:" $((inner_w - 2)))" "$C_BORDER" "$G_V" "$RESET"
             while IFS= read -r dline; do
-                printf "%s%s│%s  %s%s %s│%s\n" "$margin" "$C_BORDER" "$RESET" "$C_TEXT" "$(fit_text "$dline" $((inner_w - 2)))" "$C_BORDER" "$RESET"
+                printf "%s%s%s%s  %s%s %s%s%s\n" "$margin" "$C_BORDER" "$G_V" "$RESET" "$C_TEXT" "$(fit_text "$dline" $((inner_w - 2)))" "$C_BORDER" "$G_V" "$RESET"
             done < <(echo "$script_desc" | fold -s -w $((inner_w - 4)))
 
-            printf "%s%s└%s┘%s\n\n" "$margin" "$C_BORDER" "$(repeat_char "─" $((box_w - 2)))" "$RESET"
+            printf "%s%s%s%s%s%s\n\n" "$margin" "$C_BORDER" "$G_BL" "$(repeat_char "$G_H" $((box_w - 2)))" "$G_BR" "$RESET"
 
             # Action Menu
             printf "%s  %sACTIONS%s\n" "$margin" "$C_TITLE" "$RESET"
-            for ((i = 0; i < 4; i++)); do
+            for ((i = 0; i < opt_count; i++)); do
                 local opt_w=$((box_w - 8))
                 if [ "$i" -eq "$sub_selected" ]; then
-                    printf "%s  %s%s  ▸  %s %s\n" "$margin" "$BG_SEL" "$BG_SEL_TEXT" "$(fit_text "${sub_options[$i]}" "$opt_w")" "$RESET"
+                    printf "%s  %s%s  %s  %s %s\n" "$margin" "$BG_SEL" "$BG_SEL_TEXT" "$G_PTR" "$(fit_text "${sub_options[$i]}" "$opt_w")" "$RESET"
                 else
-                    printf "%s     %s○%s  %s%s%s\n" "$margin" "$C_MUTED" "$RESET" "$C_TEXT" "${sub_options[$i]}" "$RESET"
+                    printf "%s     %s%s%s  %s%s%s\n" "$margin" "$C_MUTED" "$G_RING" "$RESET" "$C_TEXT" "${sub_options[$i]}" "$RESET"
                 fi
             done
 
             # Instructions (README or script header) in remaining vertical space
-            local cur_row=$((14 + 6))
+            local cur_row=$((14 + opt_count + 2))
             local avail_rows=$((TERM_LINES - cur_row - 3))
             if [ "$avail_rows" -ge 4 ] && [ -f "$full_path" ]; then
                 tput cup "$cur_row" 0
                 local -a instr_lines=()
                 mapfile -t instr_lines < <(get_script_instructions "$script_name" "$full_path" $((box_w - 4)))
                 local instr_title="INSTRUCTIONS (${instr_lines[0]#*$'\t'})"
-                printf "%s%s┌─ %s%s%s %s┐%s\n" "$margin" "$C_BORDER_DIM" "$C_MUTED" "$instr_title" "$C_BORDER_DIM" "$(repeat_char "─" $((box_w - 5 - ${#instr_title})))" "$RESET"
+                printf "%s%s%s%s %s%s%s %s%s%s\n" "$margin" "$C_BORDER_DIM" "$G_TL" "$G_H" "$C_MUTED" "$instr_title" "$C_BORDER_DIM" "$(repeat_char "$G_H" $((box_w - 5 - ${#instr_title})))" "$G_TR" "$RESET"
                 local max_preview=$((avail_rows - 2))
                 local instr_total=$((${#instr_lines[@]} - 1))
                 local li instr_kind instr_text
@@ -1138,34 +1069,34 @@ manage_individual_script() {
                         instr_text="... [I] Read all $instr_total lines"
                     fi
                     instr_style "$instr_kind"
-                    printf "%s%s│%s %s%s%s %s│%s\n" \
-                        "$margin" "$C_BORDER_DIM" "$RESET" \
+                    printf "%s%s%s%s %s%s%s %s%s%s\n" \
+                        "$margin" "$C_BORDER_DIM" "$G_V" "$RESET" \
                         "$INSTR_STYLE" "$(fit_text "$instr_text" $((box_w - 4)))" "$RESET" \
-                        "$C_BORDER_DIM" "$RESET"
+                        "$C_BORDER_DIM" "$G_V" "$RESET"
                 done
-                printf "%s%s└%s┘%s\n" "$margin" "$C_BORDER_DIM" "$(repeat_char "─" $((box_w - 2)))" "$RESET"
+                printf "%s%s%s%s%s%s\n" "$margin" "$C_BORDER_DIM" "$G_BL" "$(repeat_char "$G_H" $((box_w - 2)))" "$G_BR" "$RESET"
             fi
 
-            draw_bottom_bar "[↑/↓ or j/k] Navigate   [Enter] Execute Action   [I] Instructions   [Esc / Q] Back"
+            draw_bottom_bar "[Up/Down or j/k] Navigate   [Enter] Execute Action   [I] Instructions   [Esc / Q] Back"
 
-            read -rsn1 key
+            IFS= read -rsn1 key || return
             if [[ $key == $'\x1b' ]]; then
                 read -rsn2 -t 0.05 key2
                 if [[ $key2 == "[A" ]]; then
                     ((sub_selected--))
-                    [ "$sub_selected" -lt 0 ] && sub_selected=3
+                    [ "$sub_selected" -lt 0 ] && sub_selected=$((opt_count - 1))
                 elif [[ $key2 == "[B" ]]; then
                     ((sub_selected++))
-                    [ "$sub_selected" -gt 3 ] && sub_selected=0
+                    [ "$sub_selected" -ge "$opt_count" ] && sub_selected=0
                 elif [[ -z "$key2" ]]; then
                     return
                 fi
             elif [[ $key == "k" || $key == "K" ]]; then
                 ((sub_selected--))
-                [ "$sub_selected" -lt 0 ] && sub_selected=3
+                [ "$sub_selected" -lt 0 ] && sub_selected=$((opt_count - 1))
             elif [[ $key == "j" || $key == "J" ]]; then
                 ((sub_selected++))
-                [ "$sub_selected" -gt 3 ] && sub_selected=0
+                [ "$sub_selected" -ge "$opt_count" ] && sub_selected=0
             elif [[ $key == "i" || $key == "I" ]]; then
                 show_instructions_reader "$script_name" "$full_path"
             elif [[ $key == "q" || $key == "Q" ]]; then
@@ -1175,39 +1106,28 @@ manage_individual_script() {
             fi
         done
 
-        case $sub_selected in
-            0)
-                if [ "$is_draft" == "true" ]; then
-                    leave_tui
-                    sudo mv "$DRAFT_DIR/$script_name" "$SCRIPT_DIR/$script_name"
-                    sudo chmod +x "$SCRIPT_DIR/$script_name"
-                    echo -e "\n ${C_LIVE}✓ Successfully published pipeline to live binary scope!${RESET}"
-                    echo -e " ${C_MUTED}Press Enter to return...${RESET}"
-                    read -r
-                    enter_tui
-                    return
-                else
-                    run_script_with_args "$full_path"
-                fi
+        case "${sub_actions[$sub_selected]}" in
+            run)
+                run_script_with_args "$full_path"
                 ;;
-            1)
+            edit)
                 edit_live_script "$full_path"
                 full_path=$(resolve_live_path "$script_name")
                 if is_packaged_path "$full_path"; then
-                    sub_options[1]="Customize Copy (~/.local/bin)"
+                    sub_options[$sub_selected]="Customize Copy (~/.local/bin)"
                 elif [ -w "$full_path" ]; then
-                    sub_options[1]="Edit Source (nano)"
+                    sub_options[$sub_selected]="Edit Source (nano)"
                 else
-                    sub_options[1]="Edit Source (sudo nano)"
+                    sub_options[$sub_selected]="Edit Source (sudo nano)"
                 fi
                 ;;
-            2)
+            path)
                 tput cup $((TERM_LINES - 4)) 3
                 printf "%sFull System Path:%s %s%s%s   %s(Press Enter)%s" \
                     "$C_TITLE" "$RESET" "$C_PATH" "$full_path" "$RESET" "$C_MUTED" "$RESET"
                 read -r
                 ;;
-            3)
+            back)
                 return
                 ;;
         esac
@@ -1221,7 +1141,8 @@ draw_dashboard() {
     get_term_size
     tput clear
 
-    local badge="Live: $live_count  │  Drafts: $draft_count"
+    local badge="Live: $live_count"
+    [ "$PRE_OS_MODE" = "1" ] && badge="Pre-OS  $G_SEP  Live: $live_count"
     local subtitle="The official OrangeOS script manager"
     [ "$TERM_COLS" -lt 100 ] && subtitle="Official script manager"
     draw_top_bar "$subtitle" "$badge"
@@ -1239,15 +1160,15 @@ draw_dashboard() {
     # Draw Left Pane Frame
     local l_inner=$((left_w - 2))
     tput cup "$body_top" 1
-    printf "%s┌─ %sPIPELINES & BLUEPRINTS%s %s┐%s" "$C_BORDER" "$C_TITLE" "$C_BORDER" "$(repeat_char "─" $((left_w - 27)))" "$RESET"
+    printf "%s%s%s %sPIPELINES%s %s%s%s" "$C_BORDER" "$G_TL" "$G_H" "$C_TITLE" "$C_BORDER" "$(repeat_char "$G_H" $((left_w - 14)))" "$G_TR" "$RESET"
 
     for ((r = 1; r < body_height - 1; r++)); do
         tput cup $((body_top + r)) 1
-        printf "%s│%*s│%s" "$C_BORDER" "$l_inner" "" "$RESET"
+        printf "%s%s%*s%s%s" "$C_BORDER" "$G_V" "$l_inner" "" "$G_V" "$RESET"
     done
 
     tput cup $((body_top + body_height - 1)) 1
-    printf "%s└%s┘%s" "$C_BORDER" "$(repeat_char "─" "$l_inner")" "$RESET"
+    printf "%s%s%s%s%s" "$C_BORDER" "$G_BL" "$(repeat_char "$G_H" "$l_inner")" "$G_BR" "$RESET"
 
     # Populate Left Pane Items
     local row=$((body_top + 1))
@@ -1255,101 +1176,54 @@ draw_dashboard() {
 
     if [ "$live_count" -gt 0 ] && [ "$row" -le "$max_row" ]; then
         tput cup "$row" 3
-        printf "%s%s%s" "$C_LIVE" "$(fit_text "● LIVE RUNTIME EXECUTABLES ($live_count)" $((l_inner - 2)))" "$RESET"
+        printf "%s%s%s" "$C_LIVE" "$(fit_text "$G_DOT LIVE RUNTIME EXECUTABLES ($live_count)" $((l_inner - 2)))" "$RESET"
         ((row++))
 
         for ((i = 0; i < live_count; i++)); do
             [ "$row" -gt "$max_row" ] && break
             tput cup "$row" 3
             if [ "$i" -eq "$selected" ]; then
-                printf "%s%s ▸ %s %s" "$BG_SEL" "$BG_SEL_TEXT" "$(fit_text "${live_list[$i]}" $((l_inner - 6)))" "$RESET"
+                printf "%s%s %s %s %s" "$BG_SEL" "$BG_SEL_TEXT" "$G_PTR" "$(fit_text "${live_list[$i]}" $((l_inner - 6)))" "$RESET"
             else
-                printf "   %s○%s %s%s%s" "$C_LIVE_DIM" "$RESET" "$C_TEXT" "$(fit_text "${live_list[$i]}" $((l_inner - 6)))" "$RESET"
+                printf "   %s%s%s %s%s%s" "$C_LIVE_DIM" "$G_RING" "$RESET" "$C_TEXT" "$(fit_text "${live_list[$i]}" $((l_inner - 6)))" "$RESET"
             fi
             ((row++))
         done
-        ((row++))
-    fi
-
-    if [ "$draft_count" -gt 0 ] && [ "$row" -le "$max_row" ]; then
+    else
         tput cup "$row" 3
-        printf "%s%s%s" "$C_DRAFT" "$(fit_text "◆ INCOMPLETE DRAFTS ($draft_count)" $((l_inner - 2)))" "$RESET"
-        ((row++))
-
-        for ((i = 0; i < draft_count; i++)); do
-            [ "$row" -gt "$max_row" ] && break
-            local index=$((live_count + i))
-            tput cup "$row" 3
-            if [ "$index" -eq "$selected" ]; then
-                printf "%s%s ▸ %s %s" "$BG_SEL" "$BG_SEL_TEXT" "$(fit_text "${draft_list[$i]}" $((l_inner - 6)))" "$RESET"
-            else
-                printf "   %s○%s %s%s%s" "$C_DRAFT_DIM" "$RESET" "$C_MUTED" "$(fit_text "${draft_list[$i]}" $((l_inner - 6)))" "$RESET"
-            fi
-            ((row++))
-        done
-        ((row++))
-    fi
-
-    if [ "$row" -le "$max_row" ]; then
-        tput cup "$row" 3
-        local w_label="+ Generate Template Blueprint"
-        if [ "$selected" -eq "$wizard_index" ]; then
-            printf "%s%s ▸ %s %s" "$BG_SEL" "$BG_SEL_TEXT" "$(fit_text "$w_label" $((l_inner - 6)))" "$RESET"
-        else
-            printf "   %s%s%s" "$C_NEW" "$(fit_text "$w_label" $((l_inner - 4)))" "$RESET"
-        fi
+        printf "%s%s%s" "$C_MUTED" "$(fit_text "No live scripts installed." $((l_inner - 2)))" "$RESET"
     fi
 
     # Draw Right Pane Inspector (in split mode)
     if [ "$split_mode" -eq 1 ] && [ "$right_w" -ge 28 ]; then
         local r_inner=$((right_w - 2))
         tput cup "$body_top" "$right_col"
-        printf "%s┌─ %sINSPECTOR%s %s┐%s" "$C_BORDER" "$C_TITLE" "$C_BORDER" "$(repeat_char "─" $((right_w - 14)))" "$RESET"
+        printf "%s%s%s %sINSPECTOR%s %s%s%s" "$C_BORDER" "$G_TL" "$G_H" "$C_TITLE" "$C_BORDER" "$(repeat_char "$G_H" $((right_w - 14)))" "$G_TR" "$RESET"
 
         for ((r = 1; r < body_height - 1; r++)); do
             tput cup $((body_top + r)) "$right_col"
-            printf "%s│%*s│%s" "$C_BORDER" "$r_inner" "" "$RESET"
+            printf "%s%s%*s%s%s" "$C_BORDER" "$G_V" "$r_inner" "" "$G_V" "$RESET"
         done
 
         tput cup $((body_top + body_height - 1)) "$right_col"
-        printf "%s└%s┘%s" "$C_BORDER" "$(repeat_char "─" "$r_inner")" "$RESET"
+        printf "%s%s%s%s%s" "$C_BORDER" "$G_BL" "$(repeat_char "$G_H" "$r_inner")" "$G_BR" "$RESET"
 
         local ir=$((body_top + 1))
         local ic=$((right_col + 2))
         local iw=$((r_inner - 2))
 
-        if [ "$selected" -eq "$wizard_index" ]; then
+        if [ "$live_count" -eq 0 ]; then
             tput cup "$ir" "$ic"
-            printf "%s [NEW BLUEPRINT] %s  %sTemplate Wizard%s" "$BG_BADGE_NEW" "$RESET" "$C_NEW" "$RESET"
+            printf "%s%s%s" "$C_MUTED" "$(fit_text "No scripts found in configured scopes." "$iw")" "$RESET"
             ((ir += 2))
             tput cup "$ir" "$ic"
-            printf "%s%s%s" "$C_TEXT" "$(fit_text "Press [Enter] or [N] to launch the blueprint wizard." "$iw")" "$RESET"
-            ((ir += 2))
-            tput cup "$ir" "$ic"
-            printf "%s%s%s" "$C_MUTED" "$(fit_text "Generates an executable script with:" "$iw")" "$RESET"
-            ((ir++))
-            tput cup "$ir" "$ic"
-            printf "%s%s%s" "$C_LIVE_DIM" "$(fit_text "  • CUSTOM_SCRIPT discovery tag" "$iw")" "$RESET"
-            ((ir++))
-            tput cup "$ir" "$ic"
-            printf "%s%s%s" "$C_LIVE_DIM" "$(fit_text "  • # DESC: metadata header" "$iw")" "$RESET"
-            ((ir++))
-            tput cup "$ir" "$ic"
-            printf "%s%s%s" "$C_LIVE_DIM" "$(fit_text "  • Pre-configured ANSI color palette" "$iw")" "$RESET"
+            printf "%s%s%s" "$C_TEXT" "$(fit_text "Press [S] to start OrangeOS or [B] to reboot." "$iw")" "$RESET"
         else
             local sel_name sel_path sel_badge sel_badge_style
-            if [ "$selected" -lt "$live_count" ]; then
-                sel_name="${live_list[$selected]}"
-                sel_path=$(resolve_live_path "$sel_name")
-                sel_badge="[LIVE]"
-                sel_badge_style="$BG_BADGE_LIVE"
-            else
-                local d_idx=$((selected - live_count))
-                sel_name="${draft_list[$d_idx]}"
-                sel_path="$DRAFT_DIR/$sel_name"
-                sel_badge="[DRAFT]"
-                sel_badge_style="$BG_BADGE_DRAFT"
-            fi
+            sel_name="${live_list[$selected]}"
+            sel_path=$(resolve_live_path "$sel_name")
+            sel_badge="[LIVE]"
+            sel_badge_style="$BG_BADGE_LIVE"
 
             tput cup "$ir" "$ic"
             printf "%s %s %s  %s%s%s" "$sel_badge_style" "$sel_badge" "$RESET" "$C_TEXT$BOLD" "$(fit_text "$sel_name" $((iw - ${#sel_badge} - 5)))" "$RESET"
@@ -1360,9 +1234,14 @@ draw_dashboard() {
             ((ir++))
 
             local line_cnt
-            line_cnt=$(wc -l < "$sel_path" 2>/dev/null || echo "0")
-            tput cup "$ir" "$ic"
-            printf "%sSize:%s %s%s lines%s" "$C_MUTED" "$RESET" "$C_TEXT" "$line_cnt" "$RESET"
+            if is_compiled_program "$sel_path"; then
+                tput cup "$ir" "$ic"
+                printf "%sType:%s %sCompiled binary%s" "$C_MUTED" "$RESET" "$C_TEXT" "$RESET"
+            else
+                line_cnt=$(wc -l < "$sel_path" 2>/dev/null || echo "0")
+                tput cup "$ir" "$ic"
+                printf "%sSize:%s %s%s lines%s" "$C_MUTED" "$RESET" "$C_TEXT" "$line_cnt" "$RESET"
+            fi
             ((ir += 2))
 
             tput cup "$ir" "$ic"
@@ -1381,7 +1260,7 @@ draw_dashboard() {
             ((ir++))
             if [ "$ir" -lt $((body_top + body_height - 3)) ]; then
                 tput cup "$ir" "$ic"
-                printf "%s%s%s" "$C_BORDER_DIM" "$(repeat_char "─" "$iw")" "$RESET"
+                printf "%s%s%s" "$C_BORDER_DIM" "$(repeat_char "$G_H" "$iw")" "$RESET"
                 ((ir++))
                 local -a sel_instr=()
                 mapfile -t sel_instr < <(get_script_instructions "$sel_name" "$sel_path" "$iw")
@@ -1409,7 +1288,19 @@ draw_dashboard() {
         fi
     fi
 
-    draw_bottom_bar "[↑/↓ or j/k] Move   [Enter] Manage   [I] Read   [R] Run/Publish   [E] Edit   [N] New   [Q] Quit"
+    if [ "$PRE_OS_MODE" = "1" ]; then
+        if [ "$TERM_COLS" -ge 84 ]; then
+            draw_bottom_bar "[Up/Down] Move  [Enter] Manage  [I] Read  [R] Run  [S] Start OS  [B] Reboot  [Q] Quit"
+        else
+            draw_bottom_bar "[Enter] Open [R] Run [I] Info [S] Start OS [B] Reboot [Q] Quit"
+        fi
+    else
+        if [ "$TERM_COLS" -ge 96 ]; then
+            draw_bottom_bar "[Up/Down] Move  [Enter] Manage  [I] Read  [R] Run  [E] Edit  [S] Start OS  [B] Reboot  [Q] Quit"
+        else
+            draw_bottom_bar "[Enter] Open [R] Run [E] Edit [S] Start OS [B] Reboot [Q] Quit"
+        fi
+    fi
 }
 
 # ==============================================================================
@@ -1449,9 +1340,12 @@ check_for_updates() {
     latest_ver="${latest_tag#v}"
     deb_url=$(printf "%s\n" "$release_json" | grep -m 1 '"browser_download_url".*\.deb"' | sed -E 's/.*"browser_download_url":[[:space:]]*"([^"]+)".*/\1/')
 
-    if [ -z "$latest_ver" ] || [ -z "$deb_url" ]; then
+    if [ -z "$latest_ver" ] || [ -z "$deb_url" ] || ! is_trusted_download_url "$deb_url"; then
         return 0
     fi
+
+    local sha_url
+    sha_url=$(printf "%s\n" "$release_json" | grep -m 1 '"browser_download_url".*\.deb\.sha256"' | sed -E 's/.*"browser_download_url":[[:space:]]*"([^"]+)".*/\1/')
 
     local current_ver
     current_ver=$(get_installed_version)
@@ -1459,12 +1353,13 @@ check_for_updates() {
     if command -v dpkg >/dev/null 2>&1 && dpkg --compare-versions "$latest_ver" gt "$current_ver" 2>/dev/null; then
         begin_startup_notice
         echo ""
-        echo -e "${C_DRAFT}Warning! You are using an outdated version ($current_ver -> $latest_ver).${RESET}"
+        echo -e "${C_WARN}Warning! You are using an outdated version ($current_ver -> $latest_ver).${RESET}"
         printf "Would you like to update now? [y/N]: "
         local reply
         read -r reply
         if [[ "$reply" =~ ^[Yy]$ ]]; then
-            local tmp_deb="/tmp/${APP_NAME}_${latest_ver}_all.deb"
+            local tmp_deb
+            tmp_deb=$(mktemp /tmp/scriptsfororangeos-update-XXXXXX.deb) || return 0
             echo -e "${C_SUBTITLE}Downloading ${latest_ver}...${RESET}"
             local dl_ok=0
             if command -v curl >/dev/null 2>&1; then
@@ -1474,8 +1369,19 @@ check_for_updates() {
             fi
 
             if [ "$dl_ok" -eq 1 ] && [ -s "$tmp_deb" ]; then
+                if [ -n "$sha_url" ] && is_trusted_download_url "$sha_url" && command -v sha256sum >/dev/null 2>&1; then
+                    local want_sha got_sha
+                    want_sha=$(doc_http_get "$sha_url" | awk '{print $1}' | head -n 1)
+                    got_sha=$(sha256sum "$tmp_deb" | awk '{print $1}')
+                    if [ -z "$want_sha" ] || [ "$want_sha" != "$got_sha" ]; then
+                        rm -f "$tmp_deb"
+                        echo -e "${C_ERR}Checksum verification failed! Aborting update.${RESET}"
+                        read -r
+                        return 0
+                    fi
+                fi
                 echo -e "${C_SUBTITLE}Installing update via apt...${RESET}"
-                if sudo apt install -y "$tmp_deb"; then
+                if run_priv apt install -y "$tmp_deb"; then
                     rm -f "$tmp_deb"
                     echo -e "${C_LIVE}Updated to $latest_ver! Relaunching...${RESET}"
                     sleep 1
@@ -1527,11 +1433,10 @@ check_store_updates() {
     local versions_file="$STORE_DIR/.versions"
     [ ! -s "$versions_file" ] && return 0
 
-    local auto_update="true"
+    local auto_update="false"
     if [ -f "$STORE_CONFIG" ]; then
-        # shellcheck source=/dev/null
-        source "$STORE_CONFIG" 2>/dev/null || true
-        auto_update="${AUTO_UPDATE:-true}"
+        auto_update=$(grep -E '^AUTO_UPDATE=' "$STORE_CONFIG" 2>/dev/null | tail -n 1 | cut -d'=' -f2- | tr -d '"'\''')
+        [ -z "$auto_update" ] && auto_update="false"
     fi
 
     local reg_url="https://raw.githubusercontent.com/${GITHUB_REPO}/main/store.json"
@@ -1610,7 +1515,7 @@ check_store_updates() {
         fi
         [ -z "$asset_name" ] && continue
         local cur_ver
-        cur_ver=$(grep -E "^${name}=" "$versions_file" 2>/dev/null | head -n 1 | cut -d'=' -f2- || true)
+        cur_ver=$(kv_get "$versions_file" "$name")
         [ -z "$cur_ver" ] && continue
 
         local rel_info latest dl_url
@@ -1685,6 +1590,10 @@ check_store_updates() {
             [[ "$ans" =~ ^[Yy]$ ]] && do_update=1
         fi
         if [ "$do_update" -eq 1 ]; then
+            if ! is_trusted_download_url "$dl_url"; then
+                echo -e "${C_ERR}Untrusted download URL for ${name}; skipping.${RESET}"
+                continue
+            fi
             local tmp_file
             tmp_file=$(mktemp)
             if ((command -v curl >/dev/null 2>&1 && curl -fsSL --connect-timeout 4 --max-time 20 -o "$tmp_file" "$dl_url") || \
@@ -1700,11 +1609,7 @@ check_store_updates() {
                     done
                     rmdir "$STORE_DIR/.bin" 2>/dev/null || true
                 fi
-                local tmp_ver
-                tmp_ver=$(mktemp)
-                grep -v -E "^${name}=" "$versions_file" > "$tmp_ver" 2>/dev/null || true
-                echo "${name}=${latest_ver}" >> "$tmp_ver"
-                mv "$tmp_ver" "$versions_file"
+                kv_set "$versions_file" "$name" "$latest_ver"
                 echo -e "${C_LIVE}Updated ${name} to v${latest_ver}.${RESET}"
             else
                 rm -f "$tmp_file"
@@ -1779,7 +1684,6 @@ startup_prefetch() {
         fi
     ) &
     get_live_scripts > "$dir/live.tmp" && mv "$dir/live.tmp" "$dir/live"
-    get_draft_scripts > "$dir/drafts.tmp" && mv "$dir/drafts.tmp" "$dir/drafts"
     wait
 }
 
@@ -1813,7 +1717,12 @@ splash_title_still() {
     local cols lines
     cols=$(tput cols 2>/dev/null || echo 80)
     lines=$(tput lines 2>/dev/null || echo 24)
-    local bg=$'\033[48;5;233m' name_c=$'\033[1;38;5;172m' tag_c=$'\033[38;5;187m' mute_c=$'\033[38;5;242m'
+    local bg name_c tag_c mute_c
+    if [ "$IS_LINUX_CONSOLE" -eq 1 ]; then
+        bg=$'\033[40m' name_c=$'\033[1;33m' tag_c=$'\033[37m' mute_c=$'\033[1;30m'
+    else
+        bg=$'\033[48;5;233m' name_c=$'\033[1;38;5;172m' tag_c=$'\033[38;5;187m' mute_c=$'\033[38;5;242m'
+    fi
     local name="L O C K E R   R O O M"
     local tag="The official OrangeOS script manager"
     [ "$cols" -lt $(( ${#name} + 2 )) ] && name="LOCKER ROOM"
@@ -1838,13 +1747,16 @@ splash_title_still() {
 # screen if it is still running.
 splash_wait_prefetch() {
     local pid="$1" shown=0
+    local wait_bg=$'\033[48;5;233m'
+    [ "$IS_LINUX_CONSOLE" -eq 1 ] && wait_bg=$'\033[40m'
     while kill -0 "$pid" 2>/dev/null; do
         if [ "$shown" -eq 0 ]; then
             local lines cols msg="Checking for updates..."
+            [ "$SKIP_UPDATE_CHECK" -eq 1 ] && msg="Loading scripts..."
             lines=$(tput lines 2>/dev/null || echo 24)
             cols=$(tput cols 2>/dev/null || echo 80)
             tput cup $((lines - 1)) $(( (cols - ${#msg}) / 2 < 0 ? 0 : (cols - ${#msg}) / 2 ))
-            printf "%s%s%s%s" $'\033[48;5;233m' "$C_MUTED" "$msg" "$RESET"
+            printf "%s%s%s%s" "$wait_bg" "$C_MUTED" "$msg" "$RESET"
             shown=1
         fi
         sleep 0.05
@@ -2600,96 +2512,74 @@ refresh_doc_cache
 enter_tui
 
 while true; do
-    if [ -n "$STARTUP_PREFETCH" ] && [ -f "$STARTUP_PREFETCH/live" ] && [ -f "$STARTUP_PREFETCH/drafts" ]; then
+    if [ -n "$STARTUP_PREFETCH" ] && [ -f "$STARTUP_PREFETCH/live" ]; then
         # Loaded in the background while the splash played.
         mapfile -t live_list < "$STARTUP_PREFETCH/live"
-        mapfile -t draft_list < "$STARTUP_PREFETCH/drafts"
     else
         mapfile -t live_list < <(get_live_scripts)
-        mapfile -t draft_list < <(get_draft_scripts)
     fi
     [ -n "$STARTUP_PREFETCH" ] && splash_cleanup
 
     live_count=${#live_list[@]}
-    draft_count=${#draft_list[@]}
-    total_scripts=$((live_count + draft_count))
-    script_count=$((total_scripts + 1))
-    wizard_index=$total_scripts
+    script_count=$live_count
 
     [[ -z $selected ]] && selected=0
-    [ "$selected" -ge "$script_count" ] && selected=0
+    if [ "$script_count" -eq 0 ] || [ "$selected" -ge "$script_count" ]; then
+        selected=0
+    fi
 
     while true; do
         draw_dashboard
 
-        read -rsn1 key
+        IFS= read -rsn1 key || cleanup_exit 0
         if [[ $key == $'\x1b' ]]; then
             read -rsn2 -t 0.05 key2
-            if [[ $key2 == "[A" ]]; then
+            if [ "$script_count" -gt 0 ]; then
+                if [[ $key2 == "[A" ]]; then
+                    ((selected--))
+                    [ "$selected" -lt 0 ] && selected=$((script_count - 1))
+                elif [[ $key2 == "[B" ]]; then
+                    ((selected++))
+                    [ "$selected" -ge "$script_count" ] && selected=0
+                fi
+            fi
+        elif [[ $key == "k" || $key == "K" ]]; then
+            if [ "$script_count" -gt 0 ]; then
                 ((selected--))
                 [ "$selected" -lt 0 ] && selected=$((script_count - 1))
-            elif [[ $key2 == "[B" ]]; then
+            fi
+        elif [[ $key == "j" || $key == "J" ]]; then
+            if [ "$script_count" -gt 0 ]; then
                 ((selected++))
                 [ "$selected" -ge "$script_count" ] && selected=0
             fi
-        elif [[ $key == "k" || $key == "K" ]]; then
-            ((selected--))
-            [ "$selected" -lt 0 ] && selected=$((script_count - 1))
-        elif [[ $key == "j" || $key == "J" ]]; then
-            ((selected++))
-            [ "$selected" -ge "$script_count" ] && selected=0
-        elif [[ $key == "n" || $key == "N" ]]; then
-            generate_template_wizard
-            break
         elif [[ $key == "r" || $key == "R" ]]; then
-            if [ "$selected" -lt "$live_count" ]; then
+            if [ "$live_count" -gt 0 ] && [ "$selected" -lt "$live_count" ]; then
                 local_live=$(resolve_live_path "${live_list[$selected]}")
                 run_script_with_args "$local_live"
-            elif [ "$selected" -lt "$total_scripts" ]; then
-                local_draft="${draft_list[$((selected - live_count))]}"
-                leave_tui
-                sudo mv "$DRAFT_DIR/$local_draft" "$SCRIPT_DIR/$local_draft"
-                sudo chmod +x "$SCRIPT_DIR/$local_draft"
-                echo -e "\n ${C_LIVE}✓ Published $local_draft to live binary scope!${RESET}"
-                echo -e " ${C_MUTED}Press Enter to return...${RESET}"
-                read -r
-                enter_tui
-                break
             fi
         elif [[ $key == "i" || $key == "I" ]]; then
-            if [ "$selected" -lt "$live_count" ]; then
+            if [ "$live_count" -gt 0 ] && [ "$selected" -lt "$live_count" ]; then
                 local_live=$(resolve_live_path "${live_list[$selected]}")
                 show_instructions_reader "${live_list[$selected]}" "$local_live"
-            elif [ "$selected" -lt "$total_scripts" ]; then
-                local_draft="${draft_list[$((selected - live_count))]}"
-                show_instructions_reader "$local_draft" "$DRAFT_DIR/$local_draft"
             fi
         elif [[ $key == "e" || $key == "E" ]]; then
-            if [ "$selected" -lt "$live_count" ]; then
+            if [ "$PRE_OS_MODE" != "1" ] && [ "$live_count" -gt 0 ] && [ "$selected" -lt "$live_count" ]; then
                 local_live=$(resolve_live_path "${live_list[$selected]}")
                 edit_live_script "$local_live"
                 break
-            elif [ "$selected" -lt "$total_scripts" ]; then
-                local_draft="${draft_list[$((selected - live_count))]}"
-                leave_tui
-                nano "$DRAFT_DIR/$local_draft"
-                enter_tui
-                break
             fi
         elif [[ $key == "" ]]; then
-            if [ "$selected" -eq "$wizard_index" ]; then
-                generate_template_wizard
-                break
-            elif [ "$selected" -lt "$live_count" ]; then
-                manage_individual_script "${live_list[$selected]}" "false"
-                break
-            else
-                draft_idx=$((selected - live_count))
-                manage_individual_script "${draft_list[$draft_idx]}" "true"
+            if [ "$live_count" -gt 0 ] && [ "$selected" -lt "$live_count" ]; then
+                manage_individual_script "${live_list[$selected]}"
                 break
             fi
+        elif [[ $key == "s" || $key == "S" ]]; then
+            cleanup_exit 0
+        elif [[ $key == "b" || $key == "B" ]]; then
+            confirm_and_reboot
         elif [[ $key == "q" || $key == "Q" ]]; then
-            cleanup_exit
+            cleanup_exit 0
         fi
     done
 done

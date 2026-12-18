@@ -8,6 +8,7 @@ if [ "${MANAGE_SCRIPTS_ACTIVE:-0}" != "1" ]; then
     exit 1
 fi
 
+HOME="${HOME:-/root}"
 GITHUB_REPO="podcastmatt0285/scriptsforOrangeOS"
 STORE_REGISTRY_URL="https://raw.githubusercontent.com/${GITHUB_REPO}/main/store.json"
 STORE_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/manage-scripts/store"
@@ -15,53 +16,105 @@ VERSIONS_FILE="$STORE_DIR/.versions"
 CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/manage-scripts"
 CONFIG_FILE="$CONFIG_DIR/store.conf"
 
-mkdir -p "$STORE_DIR" "$CONFIG_DIR"
-touch "$VERSIONS_FILE"
-[ ! -f "$CONFIG_FILE" ] && echo "AUTO_UPDATE=true" > "$CONFIG_FILE"
+STORE_WRITABLE=1
+if ! mkdir -p "$STORE_DIR" "$CONFIG_DIR" 2>/dev/null || ! touch "$VERSIONS_FILE" 2>/dev/null; then
+    STORE_WRITABLE=0
+fi
+if [ "$STORE_WRITABLE" -eq 1 ] && [ ! -f "$CONFIG_FILE" ]; then
+    echo "AUTO_UPDATE=false" > "$CONFIG_FILE" 2>/dev/null || true
+fi
 
 AUTO_UPDATE=$(grep -E '^AUTO_UPDATE=' "$CONFIG_FILE" 2>/dev/null | tail -n 1 | cut -d'=' -f2- | tr -d '"'\''')
-[ -z "$AUTO_UPDATE" ] && AUTO_UPDATE="true"
+[ -z "$AUTO_UPDATE" ] && AUTO_UPDATE="false"
 
 # ==============================================================================
-# BRIGHT & BOLD 256-COLOR PALETTE (OrangeOS + Antigravity Accent Theme)
+# COLOR PALETTE & GLYPHS (256-color + 16-color/ASCII Linux console fallback)
 # ==============================================================================
+IS_LINUX_CONSOLE=0
+case "${TERM:-}" in
+    linux|vt*|cons25) IS_LINUX_CONSOLE=1 ;;
+esac
+
 RESET=$'\033[0m'
 BOLD=$'\033[1m'
 DIM=$'\033[2m'
 
-# OrangeOS Brand Gradient & Warm Accents
-C_ORANGE_1=$'\033[1;38;5;202m'  # Deep Vibrant Orange
-C_ORANGE_2=$'\033[1;38;5;208m'  # Electric Orange
-C_ORANGE_3=$'\033[1;38;5;214m'  # Bright Amber Gold
-C_ORANGE_4=$'\033[1;38;5;220m'  # Radiant Yellow-Gold
-C_CORAL=$'\033[1;38;5;203m'     # Coral Red
+if [ "$IS_LINUX_CONSOLE" -eq 1 ]; then
+    C_ORANGE_1=$'\033[33m'
+    C_ORANGE_2=$'\033[1;33m'
+    C_ORANGE_3=$'\033[1;33m'
+    C_ORANGE_4=$'\033[1;33m'
+    C_CORAL=$'\033[1;31m'
 
-# Antigravity Cosmic / Neon Accents
-C_CYAN=$'\033[1;38;5;51m'       # Electric Aqua/Cyan
-C_SKY=$'\033[1;38;5;117m'       # Bright Sky Blue
-C_VIOLET=$'\033[1;38;5;141m'    # Neon Violet
-C_MAGENTA=$'\033[1;38;5;213m'   # Bright Pink/Magenta
-C_OK=$'\033[1;38;5;84m'         # Bright Emerald Mint
-C_WARN=$'\033[1;38;5;220m'      # Bright Gold Warning
-C_ERR=$'\033[1;38;5;203m'       # Bright Coral Error
-C_INFO=$'\033[1;38;5;153m'      # Soft Ice Blue
-C_TITLE=$'\033[1;38;5;214m'     # Bold Amber Title
-C_WHITE=$'\033[1;38;5;255m'     # Pure Bold White
-C_TEXT=$'\033[38;5;252m'        # Crisp Light Gray
-C_MUTED=$'\033[38;5;245m'       # Muted Slate
-C_BORDER=$'\033[38;5;208m'      # Orange Pane Border
-C_BORDER_ALT=$'\033[38;5;39m'   # Cyan-Blue Pane Border
-C_BORDER_DIM=$'\033[38;5;239m'  # Subtle Divider
+    C_CYAN=$'\033[1;36m'
+    C_SKY=$'\033[36m'
+    C_VIOLET=$'\033[35m'
+    C_MAGENTA=$'\033[1;35m'
+    C_OK=$'\033[1;32m'
+    C_WARN=$'\033[1;33m'
+    C_ERR=$'\033[1;31m'
+    C_INFO=$'\033[36m'
+    C_TITLE=$'\033[1;33m'
+    C_WHITE=$'\033[1;37m'
+    C_TEXT=$'\033[37m'
+    C_MUTED=$'\033[1;30m'
+    C_BORDER=$'\033[33m'
+    C_BORDER_ALT=$'\033[36m'
+    C_BORDER_DIM=$'\033[1;30m'
 
-# Pill & Bar Backgrounds
-BG_HERO=$'\033[48;5;234m'
-BG_SEL=$'\033[48;5;25m'
-BG_SEL_TEXT=$'\033[1;38;5;255m'
-BG_KEY=$'\033[48;5;237;38;5;221;1m'
-BG_BADGE_OK=$'\033[48;5;22;38;5;84;1m'
-BG_BADGE_UPD=$'\033[48;5;130;38;5;220;1m'
-BG_BADGE_AVAIL=$'\033[48;5;24;38;5;51;1m'
-BG_BADGE_UNREL=$'\033[48;5;237;38;5;246;1m'
+    BG_HERO=$'\033[40m'
+    BG_SEL=$'\033[44m'
+    BG_SEL_TEXT=$'\033[1;37m'
+    BG_KEY=$'\033[44;37;1m'
+    BG_BADGE_OK=$'\033[42;30;1m'
+    BG_BADGE_UPD=$'\033[43;30;1m'
+    BG_BADGE_AVAIL=$'\033[46;30;1m'
+    BG_BADGE_UNREL=$'\033[40;37m'
+
+    G_TL="+" ; G_TR="+" ; G_BL="+" ; G_BR="+"
+    G_H="-"  ; G_H2="=" ; G_V="|"
+    G_STAR="*" ; G_DIA="*" ; G_CHK="+" ; G_DN="v" ; G_BOLT="!" ; G_RING="-"
+    G_PTR=">" ; G_ARR="->" ; G_X="x"
+else
+    # OrangeOS Brand Gradient & Warm Accents
+    C_ORANGE_1=$'\033[1;38;5;202m'  # Deep Vibrant Orange
+    C_ORANGE_2=$'\033[1;38;5;208m'  # Electric Orange
+    C_ORANGE_3=$'\033[1;38;5;214m'  # Bright Amber Gold
+    C_ORANGE_4=$'\033[1;38;5;220m'  # Radiant Yellow-Gold
+    C_CORAL=$'\033[1;38;5;203m'     # Coral Red
+
+    # Antigravity Cosmic / Neon Accents
+    C_CYAN=$'\033[1;38;5;51m'       # Electric Aqua/Cyan
+    C_SKY=$'\033[1;38;5;117m'       # Bright Sky Blue
+    C_VIOLET=$'\033[1;38;5;141m'    # Neon Violet
+    C_MAGENTA=$'\033[1;38;5;213m'   # Bright Pink/Magenta
+    C_OK=$'\033[1;38;5;84m'         # Bright Emerald Mint
+    C_WARN=$'\033[1;38;5;220m'      # Bright Gold Warning
+    C_ERR=$'\033[1;38;5;203m'       # Bright Coral Error
+    C_INFO=$'\033[1;38;5;153m'      # Soft Ice Blue
+    C_TITLE=$'\033[1;38;5;214m'     # Bold Amber Title
+    C_WHITE=$'\033[1;38;5;255m'     # Pure Bold White
+    C_TEXT=$'\033[38;5;252m'        # Crisp Light Gray
+    C_MUTED=$'\033[38;5;245m'       # Muted Slate
+    C_BORDER=$'\033[38;5;208m'      # Orange Pane Border
+    C_BORDER_ALT=$'\033[38;5;39m'   # Cyan-Blue Pane Border
+    C_BORDER_DIM=$'\033[38;5;239m'  # Subtle Divider
+
+    # Pill & Bar Backgrounds
+    BG_HERO=$'\033[48;5;234m'
+    BG_SEL=$'\033[48;5;25m'
+    BG_SEL_TEXT=$'\033[1;38;5;255m'
+    BG_KEY=$'\033[48;5;237;38;5;221;1m'
+    BG_BADGE_OK=$'\033[48;5;22;38;5;84;1m'
+    BG_BADGE_UPD=$'\033[48;5;130;38;5;220;1m'
+    BG_BADGE_AVAIL=$'\033[48;5;24;38;5;51;1m'
+    BG_BADGE_UNREL=$'\033[48;5;237;38;5;246;1m'
+
+    G_TL="╭" ; G_TR="╮" ; G_BL="╰" ; G_BR="╯"
+    G_H="─"  ; G_H2="━" ; G_V="│"
+    G_STAR="✦" ; G_DIA="◈" ; G_CHK="✓" ; G_DN="⬇" ; G_BOLT="⚡" ; G_RING="○"
+    G_PTR="▸" ; G_ARR="→" ; G_X="✗"
+fi
 
 # ==============================================================================
 # TUI LIFECYCLE & TERMINAL HELPERS
@@ -158,22 +211,40 @@ http_download() {
     fi
 }
 
+is_trusted_download_url() {
+    case "$1" in
+        https://github.com/*|https://objects.githubusercontent.com/*|https://release-assets.githubusercontent.com/*)
+            return 0
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
 get_installed_version() {
-    grep -E "^${1}=" "$VERSIONS_FILE" 2>/dev/null | head -n 1 | cut -d'=' -f2- || true
+    [ -r "$VERSIONS_FILE" ] || return 0
+    awk -F= -v k="$1" '$1 == k { sub(/^[^=]*=/, ""); print; exit }' "$VERSIONS_FILE" 2>/dev/null || true
 }
 
 set_installed_version() {
+    [ "$STORE_WRITABLE" -eq 1 ] || return 1
     local tmp
-    tmp=$(mktemp)
-    grep -v -E "^${1}=" "$VERSIONS_FILE" > "$tmp" 2>/dev/null || true
-    echo "${1}=${2}" >> "$tmp"
+    tmp=$(mktemp "${VERSIONS_FILE}.tmp.XXXXXX") || return 1
+    if [ -r "$VERSIONS_FILE" ]; then
+        awk -F= -v k="$1" '$1 != k { print }' "$VERSIONS_FILE" > "$tmp" 2>/dev/null || true
+    fi
+    printf "%s=%s\n" "$1" "$2" >> "$tmp"
     mv "$tmp" "$VERSIONS_FILE"
 }
 
 remove_installed_version() {
+    [ "$STORE_WRITABLE" -eq 1 ] || return 1
     local tmp
-    tmp=$(mktemp)
-    grep -v -E "^${1}=" "$VERSIONS_FILE" > "$tmp" 2>/dev/null || true
+    tmp=$(mktemp "${VERSIONS_FILE}.tmp.XXXXXX") || return 1
+    if [ -r "$VERSIONS_FILE" ]; then
+        awk -F= -v k="$1" '$1 != k { print }' "$VERSIONS_FILE" > "$tmp" 2>/dev/null || true
+    fi
     mv "$tmp" "$VERSIONS_FILE"
 }
 
@@ -319,42 +390,67 @@ get_latest_release() {
 
 install_or_update_script() {
     local name="$1" tag_prefix="$2" asset_name="$3" releases_json="${4:-}" binary_pattern="${5:-}"
-    local release_info latest_ver dl_url tmp_file
+    local release_info latest_ver dl_url sha_info sha_url tmp_file
 
-    [[ "$name" =~ ^[A-Za-z0-9._-]+$ ]] || { STATUS_MSG="${C_ERR}✗ Invalid script name: ${name}${RESET}"; return 1; }
+    if [ "$STORE_WRITABLE" -ne 1 ]; then
+        STATUS_MSG="${C_ERR}${G_X} Store directory is read-only; cannot install ${name}.${RESET}"
+        return 1
+    fi
+
+    [[ "$name" =~ ^[A-Za-z0-9._-]+$ ]] || { STATUS_MSG="${C_ERR}${G_X} Invalid script name: ${name}${RESET}"; return 1; }
 
     # A script that ships a compiled program has one asset per machine type;
     # this machine's build is installed as the script itself.
     if [ -n "$binary_pattern" ]; then
         asset_name=$(binary_name "$binary_pattern")
         if [ -z "$asset_name" ]; then
-            STATUS_MSG="${C_ERR}✗ ${name} has no build for this machine ($(uname -s 2>/dev/null) $(uname -m 2>/dev/null)).${RESET}"
+            STATUS_MSG="${C_ERR}${G_X} ${name} has no build for this machine ($(uname -s 2>/dev/null) $(uname -m 2>/dev/null)).${RESET}"
             return 1
         fi
-        [[ "$asset_name" =~ ^[A-Za-z0-9._-]+$ ]] || { STATUS_MSG="${C_ERR}✗ Invalid build name: ${asset_name}${RESET}"; return 1; }
+        [[ "$asset_name" =~ ^[A-Za-z0-9._-]+$ ]] || { STATUS_MSG="${C_ERR}${G_X} Invalid build name: ${asset_name}${RESET}"; return 1; }
     fi
 
     release_info=$(get_latest_release "$tag_prefix" "$asset_name" "$releases_json")
     if [ -z "$release_info" ]; then
-        STATUS_MSG="${C_ERR}✗ No release found for '${name}' (${tag_prefix}*).${RESET}"
+        STATUS_MSG="${C_ERR}${G_X} No release found for '${name}' (${tag_prefix}*).${RESET}"
         return 1
     fi
 
     latest_ver="${release_info%%|*}"
     dl_url="${release_info#*|}"
+    if ! is_trusted_download_url "$dl_url"; then
+        STATUS_MSG="${C_ERR}${G_X} Untrusted download URL for ${name}.${RESET}"
+        return 1
+    fi
 
     tmp_file=$(mktemp)
     if ! http_download "$dl_url" "$tmp_file" || [ ! -s "$tmp_file" ]; then
         rm -f "$tmp_file"
-        STATUS_MSG="${C_ERR}✗ Download failed for ${name}.${RESET}"
+        STATUS_MSG="${C_ERR}${G_X} Download failed for ${name}.${RESET}"
         return 1
+    fi
+
+    # Verify optional .sha256 release asset when published alongside the binary/script.
+    sha_info=$(get_latest_release "$tag_prefix" "${asset_name}.sha256" "$releases_json")
+    if [ -n "$sha_info" ] && command -v sha256sum >/dev/null 2>&1; then
+        sha_url="${sha_info#*|}"
+        if is_trusted_download_url "$sha_url"; then
+            local want_sha got_sha
+            want_sha=$(http_get "$sha_url" | awk '{print $1}' | head -n 1)
+            got_sha=$(sha256sum "$tmp_file" | awk '{print $1}')
+            if [ -z "$want_sha" ] || [ "$want_sha" != "$got_sha" ]; then
+                rm -f "$tmp_file"
+                STATUS_MSG="${C_ERR}${G_X} SHA-256 verification failed for ${name}.${RESET}"
+                return 1
+            fi
+        fi
     fi
 
     chmod +x "$tmp_file"
     mv "$tmp_file" "$STORE_DIR/$name"
     [ -n "$binary_pattern" ] && remove_old_programs "$binary_pattern"
     set_installed_version "$name" "$latest_ver"
-    STATUS_MSG="${C_OK}✓ Installed ${C_WHITE}${name}${C_OK} v${latest_ver}!${RESET}"
+    STATUS_MSG="${C_OK}${G_CHK} Installed ${C_WHITE}${name}${C_OK} v${latest_ver}!${RESET}"
 }
 
 # remove_old_programs deletes the programs that 1.0.0-era installs kept
@@ -512,7 +608,7 @@ play_startup_and_load() {
     [ "$logo_top" -lt 2 ] && logo_top=2
 
     local wide_logo=0
-    [ "$TERM_COLS" -ge 70 ] && wide_logo=1
+    [ "$TERM_COLS" -ge 70 ] && [ "$IS_LINUX_CONSOLE" -eq 0 ] && wide_logo=1
 
     # 3-line bold block typography: "FREE AGENCY" (the store's display name)
     local L1="█▀▀ █▀█ █▀▀ █▀▀   ▄▀█ █▀▀ █▀▀ █▄░█ █▀▀ █▄█"
@@ -520,11 +616,12 @@ play_startup_and_load() {
     local L3="▀▀  ▀▀▀ ▀▀▀ ▀▀▀   ▀▀▀ ▀▀▀ ▀▀▀ ▀ ▀▀ ▀▀▀  ▀"
     local logo_w=${#L1}
 
-    local S1="✦  F R E E   A G E N C Y  ✦"
+    local S1="$G_STAR  F R E E   A G E N C Y  $G_STAR"
     local small_w=${#S1}
 
     local -a wave_colors=("$C_ORANGE_1" "$C_ORANGE_2" "$C_ORANGE_3" "$C_ORANGE_4" "$C_CYAN" "$C_VIOLET" "$C_MAGENTA" "$C_ORANGE_3")
-    local -a orbit_chars=("✦" "◈" "✧" "⋆" "·" "◦" "✦" "◈")
+    local -a orbit_chars=("$G_STAR" "$G_DIA" "+" "*" "." "o" "$G_STAR" "$G_DIA")
+    [ "$IS_LINUX_CONSOLE" -eq 0 ] && orbit_chars=("✦" "◈" "✧" "⋆" "·" "◦" "✦" "◈")
     local -a status_steps=(
         "Opening Free Agency..."
         "Connecting to GitHub Registry..."
@@ -610,13 +707,13 @@ play_startup_and_load() {
         [ "$filled" -lt 1 ] && filled=1
         local empty=$(( bar_w - filled ))
         local bar_fill="" bar_emp=""
-        [ "$filled" -gt 1 ] && bar_fill=$(repeat_char "━" $((filled - 1)))
-        bar_emp=$(repeat_char "─" "$empty")
+        [ "$filled" -gt 1 ] && bar_fill=$(repeat_char "$G_H2" $((filled - 1)))
+        bar_emp=$(repeat_char "$G_H" "$empty")
 
         local bar_y=$(( logo_top + 6 ))
         [ "$bar_y" -lt $((TERM_LINES - 2)) ] && {
             tput cup "$bar_y" "$bar_x"
-            printf "%s%s%s✦%s%s%s" "$C_ORANGE_2" "$bar_fill" "$C_CYAN" "$C_BORDER_DIM" "$bar_emp" "$RESET"
+            printf "%s%s%s%s%s%s%s" "$C_ORANGE_2" "$bar_fill" "$C_CYAN" "$G_STAR" "$C_BORDER_DIM" "$bar_emp" "$RESET"
 
             local step_idx=$(( (frame * ${#status_steps[@]}) / max_frames ))
             [ "$step_idx" -ge "${#status_steps[@]}" ] && step_idx=$(( ${#status_steps[@]} - 1 ))
@@ -641,7 +738,11 @@ play_startup_and_load() {
     rm -rf "$tmp_dir"
 
     load_catalog_from_data "$reg_json" "$rel_json" "auto"
-    [ -z "$STATUS_MSG" ] && STATUS_MSG="${C_CYAN}✦ Welcome to Free Agency!${RESET}"
+    if [ "$STORE_WRITABLE" -ne 1 ]; then
+        STATUS_MSG="${C_WARN}${G_BOLT} Read-only storage: browsing catalog in view-only mode.${RESET}"
+    elif [ -z "$STATUS_MSG" ]; then
+        STATUS_MSG="${C_CYAN}${G_STAR} Welcome to Free Agency!${RESET}"
+    fi
     [ "$skipped" -eq 0 ] && sleep 0.08
 }
 
@@ -649,7 +750,8 @@ play_startup_and_load() {
 run_with_spinner() {
     local label="$1"
     shift
-    local -a spin=("✦" "◈" "✧" "◈")
+    local -a spin=("|" "/" "-" "\\")
+    [ "$IS_LINUX_CONSOLE" -eq 0 ] && spin=("✦" "◈" "✧" "◈")
     local i=0
     local tmp_rc
     tmp_rc=$(mktemp)
@@ -689,9 +791,9 @@ draw_hero_header() {
 
     local auto_pill
     if [ "$AUTO_UPDATE" = "true" ]; then
-        auto_pill="${BG_BADGE_OK} ⚡ AUTO-UPDATE ON ${RESET}"
+        auto_pill="${BG_BADGE_OK} ${G_BOLT} AUTO-UPDATE ON ${RESET}"
     else
-        auto_pill="${BG_BADGE_UNREL} ○ AUTO-UPDATE OFF ${RESET}"
+        auto_pill="${BG_BADGE_UNREL} ${G_RING} AUTO-UPDATE OFF ${RESET}"
     fi
 
     tput cup 0 0
@@ -701,7 +803,7 @@ draw_hero_header() {
     tput cup 2 0
     printf "%s%*s%s" "$BG_HERO" "$TERM_COLS" "" "$RESET"
 
-    if [ "$TERM_COLS" -ge 78 ]; then
+    if [ "$TERM_COLS" -ge 78 ] && [ "$IS_LINUX_CONSOLE" -eq 0 ]; then
         tput cup 0 2
         printf "%s%s█▀▀ █▀█ █▀▀ █▀▀  %s▄▀█ █▀▀ █▀▀ █▄░█ █▀▀ █▄█%s" \
             "$BG_HERO" "$C_ORANGE_2" "$C_CYAN" "$RESET"
@@ -710,23 +812,23 @@ draw_hero_header() {
             "$BG_HERO" "$C_ORANGE_4" "$C_SKY" "$RESET"
 
         # Right-aligned live stats pills
-        local stat_plain="◈ ${total} Avail  ✓ ${installed} Installed  ⚡ ${updates} Updates"
+        local stat_plain="${G_DIA} ${total} Avail  ${G_CHK} ${installed} Installed  ${G_BOLT} ${updates} Updates"
         local stat_x=$(( TERM_COLS - ${#stat_plain} - 4 ))
         if [ "$stat_x" -gt 58 ]; then
             tput cup 0 "$stat_x"
-            printf "%s%s◈ %s%s Avail  %s✓ %s%s Installed  %s⚡ %s%s Updates%s" \
-                "$BG_HERO" "$C_CYAN" "$total" "$C_TEXT" \
-                "$C_OK" "$installed" "$C_TEXT" \
-                "$C_WARN" "$updates" "$C_TEXT" "$RESET"
+            printf "%s%s%s %s%s Avail  %s%s %s%s Installed  %s%s %s%s Updates%s" \
+                "$BG_HERO" "$C_CYAN" "$G_DIA" "$total" "$C_TEXT" \
+                "$C_OK" "$G_CHK" "$installed" "$C_TEXT" \
+                "$C_WARN" "$G_BOLT" "$updates" "$C_TEXT" "$RESET"
             tput cup 1 "$((TERM_COLS - 21))"
             printf "%s%s%s" "$BG_HERO" "$auto_pill" "$RESET"
         fi
     else
         tput cup 0 2
-        printf "%s%s✦ FREE AGENCY%s" "$BG_HERO" "$C_ORANGE_3" "$RESET"
+        printf "%s%s%s FREE AGENCY%s" "$BG_HERO" "$C_ORANGE_3" "$G_STAR" "$RESET"
         tput cup 1 2
-        printf "%s%s◈ %s Avail  %s✓ %s Installed  %s⚡ %s Updates%s" \
-            "$BG_HERO" "$C_CYAN" "$total" "$C_OK" "$installed" "$C_WARN" "$updates" "$RESET"
+        printf "%s%s%s %s Avail  %s%s %s Installed  %s%s %s Updates%s" \
+            "$BG_HERO" "$C_CYAN" "$G_DIA" "$total" "$C_OK" "$G_CHK" "$installed" "$C_WARN" "$G_BOLT" "$updates" "$RESET"
     fi
 
     # Sub-header bar with filter pills
@@ -740,8 +842,8 @@ draw_hero_header() {
     local tagline="The official OrangeOS script store"
     [ "$TERM_COLS" -lt 72 ] && tagline="Official OrangeOS store"
     tput cup 2 2
-    printf "%s%s%s%s  %s│%s  View: %s %s %s%s" \
-        "$BG_HERO" "$C_SKY" "$tagline" "$RESET$BG_HERO" "$C_BORDER_DIM" "$BG_HERO" \
+    printf "%s%s%s%s  %s%s%s  View: %s %s %s%s" \
+        "$BG_HERO" "$C_SKY" "$tagline" "$RESET$BG_HERO" "$C_BORDER_DIM" "$G_V" "$BG_HERO" \
         "$f_all$BG_HERO" "$f_inst$BG_HERO" "$f_upd" "$RESET"
 }
 
@@ -753,16 +855,16 @@ draw_box_frame() {
     [ "$dash_after" -lt 0 ] && dash_after=0
 
     tput cup "$top" "$left"
-    printf "%s╭─ %s%s%s %s╮%s" "$border_c" "$title_c" "$title" "$border_c" "$(repeat_char "─" "$dash_after")" "$RESET"
+    printf "%s%s%s %s%s%s %s%s%s" "$border_c" "$G_TL" "$G_H" "$title_c" "$title" "$border_c" "$(repeat_char "$G_H" "$dash_after")" "$G_TR" "$RESET"
 
     local r
     for ((r = 1; r < height - 1; r++)); do
         tput cup $((top + r)) "$left"
-        printf "%s│%*s│%s" "$border_c" "$inner" "" "$RESET"
+        printf "%s%s%*s%s%s" "$border_c" "$G_V" "$inner" "" "$G_V" "$RESET"
     done
 
     tput cup $((top + height - 1)) "$left"
-    printf "%s╰%s╯%s" "$border_c" "$(repeat_char "─" "$inner")" "$RESET"
+    printf "%s%s%s%s%s" "$border_c" "$G_BL" "$(repeat_char "$G_H" "$inner")" "$G_BR" "$RESET"
 }
 
 draw_empty_showcase() {
@@ -772,7 +874,7 @@ draw_empty_showcase() {
 
     tput cup "$row" $((left + 2))
     if [ "${#NAMES[@]}" -eq 0 ]; then
-        printf "%s%s%s" "$C_ORANGE_3" "$(fit_text "✦ WELCOME TO FREE AGENCY" "$inner")" "$RESET"
+        printf "%s%s%s" "$C_ORANGE_3" "$(fit_text "$G_STAR WELCOME TO FREE AGENCY" "$inner")" "$RESET"
         ((row += 2))
         tput cup "$row" $((left + 2))
         printf "%s%s%s" "$C_WHITE" "$(fit_text "No scripts are published in store.json yet." "$inner")" "$RESET"
@@ -784,18 +886,18 @@ draw_empty_showcase() {
         printf "%s%s%s" "$C_TEXT" "$(fit_text "catalog, they will appear right here with:" "$inner")" "$RESET"
         ((row += 2))
         tput cup "$row" $((left + 3))
-        printf "%s⬇%s %s%s" "$C_CYAN" "$RESET" "$C_SKY" "$(fit_text "One-click download & install" $((inner - 3)))" "$RESET"
+        printf "%s%s%s %s%s" "$C_CYAN" "$G_DN" "$RESET" "$C_SKY" "$(fit_text "One-click download & install" $((inner - 3)))" "$RESET"
         ((row++))
         tput cup "$row" $((left + 3))
-        printf "%s⚡%s %s%s" "$C_WARN" "$RESET" "$C_ORANGE_4" "$(fit_text "Automatic GitHub Release updates" $((inner - 3)))" "$RESET"
+        printf "%s%s%s %s%s" "$C_WARN" "$G_BOLT" "$RESET" "$C_ORANGE_4" "$(fit_text "Automatic GitHub Release updates" $((inner - 3)))" "$RESET"
         ((row++))
         tput cup "$row" $((left + 3))
-        printf "%s✓%s %s%s" "$C_OK" "$RESET" "$C_TEXT" "$(fit_text "Instant integration in manage-scripts" $((inner - 3)))" "$RESET"
+        printf "%s%s%s %s%s" "$C_OK" "$G_CHK" "$RESET" "$C_TEXT" "$(fit_text "Instant integration in manage-scripts" $((inner - 3)))" "$RESET"
         ((row += 2))
         tput cup "$row" $((left + 2))
         printf "%s%s%s" "$C_MUTED" "$(fit_text "Press [r] to refresh or [a] for Auto-Update." "$inner")" "$RESET"
     else
-        printf "%s%s%s" "$C_WARN" "$(fit_text "◈ No scripts match filter: $FILTER_MODE" "$inner")" "$RESET"
+        printf "%s%s%s" "$C_WARN" "$(fit_text "$G_DIA No scripts match filter: $FILTER_MODE" "$inner")" "$RESET"
         ((row += 2))
         tput cup "$row" $((left + 2))
         printf "%s%s%s" "$C_TEXT" "$(fit_text "Press [f] to switch back to All scripts." "$inner")" "$RESET"
@@ -804,7 +906,7 @@ draw_empty_showcase() {
 
 draw_inspector_pane() {
     local top="$1" left="$2" width="$3" height="$4" sel_idx="$5"
-    draw_box_frame "$top" "$left" "$width" "$height" "$C_BORDER_ALT" "✦ SCRIPT SPOTLIGHT" "$C_CYAN"
+    draw_box_frame "$top" "$left" "$width" "$height" "$C_BORDER_ALT" "$G_STAR SCRIPT SPOTLIGHT" "$C_CYAN"
 
     local inner=$((width - 4))
     local row=$((top + 2))
@@ -844,19 +946,19 @@ draw_inspector_pane() {
 
     # Title
     tput cup "$row" $((left + 2))
-    printf "%s%s%s" "$C_ORANGE_3" "$(fit_text "◈ $name" "$inner")" "$RESET"
+    printf "%s%s%s" "$C_ORANGE_3" "$(fit_text "$G_DIA $name" "$inner")" "$RESET"
     ((row++))
 
     # Status pill
     tput cup "$row" $((left + 2))
     if [ -n "$cur" ] && [ -n "$lat" ] && [ "$cur" != "$lat" ]; then
-        printf "%s ⚡ UPDATE READY: v%s → v%s %s" "$BG_BADGE_UPD" "$cur" "$lat" "$RESET"
+        printf "%s %s UPDATE READY: v%s %s v%s %s" "$BG_BADGE_UPD" "$G_BOLT" "$cur" "$G_ARR" "$lat" "$RESET"
     elif [ -n "$cur" ]; then
-        printf "%s ✓ INSTALLED v%s %s" "$BG_BADGE_OK" "$cur" "$RESET"
+        printf "%s %s INSTALLED v%s %s" "$BG_BADGE_OK" "$G_CHK" "$cur" "$RESET"
     elif [ -n "$lat" ]; then
-        printf "%s ⬇ AVAILABLE v%s %s" "$BG_BADGE_AVAIL" "$lat" "$RESET"
+        printf "%s %s AVAILABLE v%s %s" "$BG_BADGE_AVAIL" "$G_DN" "$lat" "$RESET"
     else
-        printf "%s ◌ UNRELEASED %s" "$BG_BADGE_UNREL" "$RESET"
+        printf "%s %s UNRELEASED %s" "$BG_BADGE_UNREL" "$G_RING" "$RESET"
     fi
     ((row += 2))
 
@@ -872,7 +974,7 @@ draw_inspector_pane() {
     ((row++))
     if [ "$row" -le $((max_row - 3)) ]; then
         tput cup "$row" $((left + 2))
-        printf "%s%s%s" "$C_BORDER_DIM" "$(repeat_char "─" "$inner")" "$RESET"
+        printf "%s%s%s" "$C_BORDER_DIM" "$(repeat_char "$G_H" "$inner")" "$RESET"
         ((row++))
     fi
 
@@ -896,13 +998,13 @@ draw_inspector_pane() {
     if [ "$max_row" -ge "$row" ]; then
         tput cup "$max_row" $((left + 2))
         if [ -n "$cur" ] && [ -n "$lat" ] && [ "$cur" != "$lat" ]; then
-            printf "%s%s%s" "$C_WARN" "$(fit_text "▸ Press [Enter] to Update to v${lat}" "$inner")" "$RESET"
+            printf "%s%s%s" "$C_WARN" "$(fit_text "$G_PTR Press [Enter] to Update to v${lat}" "$inner")" "$RESET"
         elif [ -n "$cur" ]; then
-            printf "%s%s%s" "$C_OK" "$(fit_text "✓ Ready in manage-scripts  ([x] Uninstall)" "$inner")" "$RESET"
+            printf "%s%s%s" "$C_OK" "$(fit_text "$G_CHK Ready in manage-scripts  ([x] Uninstall)" "$inner")" "$RESET"
         elif [ -n "$lat" ]; then
-            printf "%s%s%s" "$C_CYAN" "$(fit_text "▸ Press [Enter] to Download & Install" "$inner")" "$RESET"
+            printf "%s%s%s" "$C_CYAN" "$(fit_text "$G_PTR Press [Enter] to Download & Install" "$inner")" "$RESET"
         else
-            printf "%s%s%s" "$C_MUTED" "$(fit_text "◌ Waiting for first GitHub Release" "$inner")" "$RESET"
+            printf "%s%s%s" "$C_MUTED" "$(fit_text "$G_RING Waiting for first GitHub Release" "$inner")" "$RESET"
         fi
     fi
 }
@@ -929,7 +1031,7 @@ draw_ui() {
         right_w=$((TERM_COLS - right_col - 1))
     fi
 
-    draw_box_frame "$body_top" 1 "$left_w" "$body_height" "$C_BORDER" "◈ EXPLORE CATALOG" "$C_ORANGE_3"
+    draw_box_frame "$body_top" 1 "$left_w" "$body_height" "$C_BORDER" "$G_DIA EXPLORE CATALOG" "$C_ORANGE_3"
 
     local f_count="${#FILTERED_IDX[@]}"
     if [ "$f_count" -eq 0 ]; then
@@ -957,18 +1059,18 @@ draw_ui() {
 
             if [ -n "${CUR_VERS[$idx]}" ]; then
                 if [ -n "${LATEST_VERS[$idx]}" ] && [ "${CUR_VERS[$idx]}" != "${LATEST_VERS[$idx]}" ]; then
-                    badge="${BG_BADGE_UPD} ⚡ v${CUR_VERS[$idx]}→v${LATEST_VERS[$idx]} ${RESET}"
-                    badge_plain=" ⚡ v${CUR_VERS[$idx]}→v${LATEST_VERS[$idx]} "
+                    badge="${BG_BADGE_UPD} ${G_BOLT} v${CUR_VERS[$idx]}${G_ARR}v${LATEST_VERS[$idx]} ${RESET}"
+                    badge_plain=" ${G_BOLT} v${CUR_VERS[$idx]}${G_ARR}v${LATEST_VERS[$idx]} "
                 else
-                    badge="${BG_BADGE_OK} ✓ v${CUR_VERS[$idx]} ${RESET}"
-                    badge_plain=" ✓ v${CUR_VERS[$idx]} "
+                    badge="${BG_BADGE_OK} ${G_CHK} v${CUR_VERS[$idx]} ${RESET}"
+                    badge_plain=" ${G_CHK} v${CUR_VERS[$idx]} "
                 fi
             elif [ -n "${LATEST_VERS[$idx]}" ]; then
-                badge="${BG_BADGE_AVAIL} ⬇ v${LATEST_VERS[$idx]} ${RESET}"
-                badge_plain=" ⬇ v${LATEST_VERS[$idx]} "
+                badge="${BG_BADGE_AVAIL} ${G_DN} v${LATEST_VERS[$idx]} ${RESET}"
+                badge_plain=" ${G_DN} v${LATEST_VERS[$idx]} "
             else
-                badge="${BG_BADGE_UNREL} ◌ UNRELEASED ${RESET}"
-                badge_plain=" ◌ UNRELEASED "
+                badge="${BG_BADGE_UNREL} ${G_RING} UNRELEASED ${RESET}"
+                badge_plain=" ${G_RING} UNRELEASED "
             fi
 
             name_w=$((inner - ${#badge_plain} - 4))
@@ -976,11 +1078,11 @@ draw_ui() {
 
             tput cup "$row" 3
             if [ "$fi" -eq "$sel" ]; then
-                printf "%s%s ▸ %s %s %s" "$BG_SEL" "$BG_SEL_TEXT" "$(fit_text "${NAMES[$idx]}" "$name_w")" "$badge" "$RESET"
+                printf "%s%s %s %s %s %s" "$BG_SEL" "$BG_SEL_TEXT" "$G_PTR" "$(fit_text "${NAMES[$idx]}" "$name_w")" "$badge" "$RESET"
                 tput cup $((row + 1)) 3
                 printf "   %s%s%s" "$C_SKY" "$(fit_text "${DESCS[$idx]}" $((inner - 3)))" "$RESET"
             else
-                printf " %s○%s %s%s %s" "$C_ORANGE_2" "$RESET" "$C_WHITE" "$(fit_text "${NAMES[$idx]}" "$name_w")" "$badge"
+                printf " %s%s%s %s%s %s" "$C_ORANGE_2" "$G_RING" "$RESET" "$C_WHITE" "$(fit_text "${NAMES[$idx]}" "$name_w")" "$badge"
                 tput cup $((row + 1)) 3
                 printf "   %s%s%s" "$C_MUTED" "$(fit_text "${DESCS[$idx]}" $((inner - 3)))" "$RESET"
             fi
@@ -997,7 +1099,7 @@ draw_ui() {
     tput cup "$foot_y" 0
     printf "%s%*s%s" "$BG_HERO" "$TERM_COLS" "" "$RESET"
     tput cup "$foot_y" 1
-    printf "%s%s ↑/↓ %s Browse  %s Enter %s Install/Update  %s x %s Uninstall  %s u %s Update All  %s f %s Filter  %s a %s Auto  %s r %s Refresh  %s q %s Back%s" \
+    printf "%s%s Up/Dn %s Browse  %s Enter %s Install/Update  %s x %s Uninstall  %s u %s Update All  %s f %s Filter  %s a %s Auto  %s r %s Refresh  %s q %s Back%s" \
         "$BG_HERO" \
         "$BG_KEY" "$RESET$BG_HERO" \
         "$BG_KEY" "$RESET$BG_HERO" \
@@ -1041,39 +1143,45 @@ while true; do
                 if run_with_spinner "Downloading ${NAMES[$idx]}..." \
                     install_or_update_script "${NAMES[$idx]}" "${PREFIXES[$idx]}" "${ASSETS[$idx]}" "$RELEASES_JSON" "${BINARIES[$idx]}"; then
                     CUR_VERS[$idx]=$(get_installed_version "${NAMES[$idx]}")
-                    STATUS_MSG="${C_OK}✓ Installed ${C_WHITE}${NAMES[$idx]}${C_OK} v${CUR_VERS[$idx]}!${RESET}"
+                    STATUS_MSG="${C_OK}${G_CHK} Installed ${C_WHITE}${NAMES[$idx]}${C_OK} v${CUR_VERS[$idx]}!${RESET}"
                 else
-                    STATUS_MSG="${C_ERR}✗ Could not install ${NAMES[$idx]} (check release/network).${RESET}"
+                    STATUS_MSG="${C_ERR}${G_X} Could not install ${NAMES[$idx]} (check release/network).${RESET}"
                 fi
             fi
             ;;
         x|X)
-            if [ "$f_count" -gt 0 ]; then
+            if [ "$STORE_WRITABLE" -ne 1 ]; then
+                STATUS_MSG="${C_ERR}${G_X} Read-only storage; cannot uninstall scripts.${RESET}"
+            elif [ "$f_count" -gt 0 ]; then
                 idx="${FILTERED_IDX[$SELECTED]}"
                 if [ -n "${CUR_VERS[$idx]}" ]; then
                     remove_script_files "${NAMES[$idx]}" "${BINARIES[$idx]}"
                     remove_installed_version "${NAMES[$idx]}"
                     CUR_VERS[$idx]=""
                     rebuild_filtered
-                    STATUS_MSG="${C_WARN}✦ Uninstalled ${NAMES[$idx]}.${RESET}"
+                    STATUS_MSG="${C_WARN}${G_STAR} Uninstalled ${NAMES[$idx]}.${RESET}"
                 else
                     STATUS_MSG="${C_MUTED}Script is not installed.${RESET}"
                 fi
             fi
             ;;
         u|U)
-            updated=0
-            for ((i = 0; i < ${#NAMES[@]}; i++)); do
-                if [ -n "${CUR_VERS[$i]}" ] && [ -n "${LATEST_VERS[$i]}" ] && [ "${CUR_VERS[$i]}" != "${LATEST_VERS[$i]}" ]; then
-                    if run_with_spinner "Updating ${NAMES[$i]}..." \
-                        install_or_update_script "${NAMES[$i]}" "${PREFIXES[$i]}" "${ASSETS[$i]}" "$RELEASES_JSON" "${BINARIES[$i]}"; then
-                        CUR_VERS[$i]="${LATEST_VERS[$i]}"
-                        updated=$((updated + 1))
+            if [ "$STORE_WRITABLE" -ne 1 ]; then
+                STATUS_MSG="${C_ERR}${G_X} Read-only storage; cannot update scripts.${RESET}"
+            else
+                updated=0
+                for ((i = 0; i < ${#NAMES[@]}; i++)); do
+                    if [ -n "${CUR_VERS[$i]}" ] && [ -n "${LATEST_VERS[$i]}" ] && [ "${CUR_VERS[$i]}" != "${LATEST_VERS[$i]}" ]; then
+                        if run_with_spinner "Updating ${NAMES[$i]}..." \
+                            install_or_update_script "${NAMES[$i]}" "${PREFIXES[$i]}" "${ASSETS[$i]}" "$RELEASES_JSON" "${BINARIES[$i]}"; then
+                            CUR_VERS[$i]="${LATEST_VERS[$i]}"
+                            updated=$((updated + 1))
+                        fi
                     fi
-                fi
-            done
-            rebuild_filtered
-            [ "$updated" -eq 0 ] && STATUS_MSG="${C_OK}✓ All installed scripts are up to date.${RESET}" || STATUS_MSG="${C_OK}✓ Updated ${updated} script(s).${RESET}"
+                done
+                rebuild_filtered
+                [ "$updated" -eq 0 ] && STATUS_MSG="${C_OK}${G_CHK} All installed scripts are up to date.${RESET}" || STATUS_MSG="${C_OK}${G_CHK} Updated ${updated} script(s).${RESET}"
+            fi
             ;;
         f|F|RIGHT|LEFT)
             case "$FILTER_MODE" in
@@ -1084,16 +1192,20 @@ while true; do
             rebuild_filtered
             SELECTED=0
             SCROLL_OFFSET=0
-            STATUS_MSG="${C_CYAN}◈ Filter set to ${FILTER_MODE}.${RESET}"
+            STATUS_MSG="${C_CYAN}${G_DIA} Filter set to ${FILTER_MODE}.${RESET}"
             ;;
         a|A)
-            [ "$AUTO_UPDATE" = "true" ] && AUTO_UPDATE="false" || AUTO_UPDATE="true"
-            echo "AUTO_UPDATE=${AUTO_UPDATE}" > "$CONFIG_FILE"
-            STATUS_MSG="${C_INFO}⚡ Auto-Update set to ${AUTO_UPDATE}.${RESET}"
+            if [ "$STORE_WRITABLE" -ne 1 ]; then
+                STATUS_MSG="${C_ERR}${G_X} Read-only storage; cannot change Auto-Update.${RESET}"
+            else
+                [ "$AUTO_UPDATE" = "true" ] && AUTO_UPDATE="false" || AUTO_UPDATE="true"
+                echo "AUTO_UPDATE=${AUTO_UPDATE}" > "$CONFIG_FILE"
+                STATUS_MSG="${C_INFO}${G_BOLT} Auto-Update set to ${AUTO_UPDATE}.${RESET}"
+            fi
             ;;
         r|R)
             if refresh_catalog; then
-                STATUS_MSG="${C_OK}✓ Catalog refreshed (${#NAMES[@]} available).${RESET}"
+                STATUS_MSG="${C_OK}${G_CHK} Catalog refreshed (${#NAMES[@]} available).${RESET}"
             fi
             ;;
         q|Q|ESC|QUIT)

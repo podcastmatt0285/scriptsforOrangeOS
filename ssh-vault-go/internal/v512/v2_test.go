@@ -2,6 +2,7 @@ package v512
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"os"
 	"path/filepath"
@@ -80,6 +81,10 @@ func TestV2Rejects(t *testing.T) {
 	if err := Open(p, out, pass); !errors.Is(err, ErrNotV512) {
 		t.Errorf("plain file: %v", err)
 	}
+	// Crafted header requesting > maxV2Memory must be rejected before Argon2id runs.
+	oom := append([]byte{}, raw...)
+	binary.BigEndian.PutUint32(oom[12:16], maxV2Memory+1024)
+	try("excessive-memory", oom, pass)
 }
 
 func TestResealAndOpenAny(t *testing.T) {

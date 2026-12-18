@@ -36,10 +36,13 @@ jobs:
         run: |
           chmod +x build-deb.sh
           ./build-deb.sh "${{ steps.ver.outputs.version }}"
+          (cd dist && for f in *.deb; do sha256sum "$f" > "$f.sha256"; done)
 
       - name: Upload .deb to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ steps.ver.outputs.version }}
-          files: dist/*.deb
+          files: |
+            dist/*.deb
+            dist/*.deb.sha256
           generate_release_notes: true

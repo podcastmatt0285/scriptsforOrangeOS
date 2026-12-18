@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"crypto/rand"
 	"crypto/sha512"
+	"crypto/subtle"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
@@ -295,7 +296,7 @@ func receive(ch *Channel, o Offer, dest string, progress Progress) (string, erro
 				return "", fmt.Errorf("got %d files and %s, but %d files and %s were offered",
 					files, HumanSize(total), o.Files, HumanSize(o.Size))
 			}
-			if string(sum.Sum(nil)) != string(want[:]) {
+			if subtle.ConstantTimeCompare(sum.Sum(nil), want[:]) != 1 {
 				return "", errors.New("the SHA-512 check failed; the item was deleted")
 			}
 			if _, err := r.ReadByte(); err != io.EOF {

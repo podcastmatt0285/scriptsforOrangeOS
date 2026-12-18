@@ -299,3 +299,16 @@ func TestFramesSplitAndReject(t *testing.T) {
 		t.Fatal("huge frame accepted")
 	}
 }
+
+func TestEnvSanitizesKioskVars(t *testing.T) {
+	t.Setenv("MANAGE_SCRIPTS_ACTIVE", "1")
+	t.Setenv("ORANGEOS_PRE_OS", "1")
+	t.Setenv("PGPASSWORD", "secret")
+	for _, kv := range env("xterm-256color") {
+		for _, blocked := range []string{"MANAGE_SCRIPTS_ACTIVE=", "ORANGEOS_PRE_OS=", "PGPASSWORD="} {
+			if strings.HasPrefix(kv, blocked) {
+				t.Fatalf("remote env leaked %s", kv)
+			}
+		}
+	}
+}

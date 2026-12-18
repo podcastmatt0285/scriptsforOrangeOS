@@ -1,6 +1,7 @@
 package vault
 
 import (
+	"encoding/binary"
 	"os"
 	"path/filepath"
 	"testing"
@@ -67,6 +68,20 @@ func TestTamperDetected(t *testing.T) {
 	_ = os.WriteFile(path, raw, 0o600)
 	if _, err := Open(path, []byte("correct horse battery")); err == nil {
 		t.Fatal("tampered vault opened")
+	}
+}
+
+func TestRejectsExcessiveMemory(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "oom.v1")
+	if _, err := Create(path, []byte("correct horse battery"), Data{Settings: config.Defaults()}); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := os.ReadFile(path)
+	// Memory field is at len(magic)+4 .. len(magic)+8; set it above MaxMemory.
+	binary.BigEndian.PutUint32(raw[len(magic)+4:len(magic)+8], MaxMemory+1024)
+	_ = os.WriteFile(path, raw, 0o600)
+	if _, err := Open(path, []byte("correct horse battery")); err == nil {
+		t.Fatal("vault with excessive Argon2id memory was accepted")
 	}
 }
 

@@ -1,0 +1,14 @@
+#!/bin/bash
+# OrangeOS pre-OS admin layer hook for scriptsforOrangeOS.
+# Invoked by OrangeOS's generic orangeos-admin.service before the OS startup screen.
+set -u
+
+export TERM="${TERM:-linux}"
+export HOME="${HOME:-/root}"
+export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+export ORANGEOS_PRE_OS=1
+
+if [ -x /usr/bin/manage-scripts ]; then
+    exec /usr/bin/manage-scripts --pre-os --no-update-check
+fi
+exit 0

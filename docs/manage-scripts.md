@@ -1,6 +1,6 @@
 # `manage-scripts`
 
-Full-screen interactive terminal dashboard for discovering, running, editing, and generating reusable custom Bash scripts. On screen it is called **Locker Room**, the official OrangeOS script manager (the command, package and file names stay `manage-scripts`).
+Full-screen interactive terminal dashboard for discovering, inspecting, and running packaged and store scripts. On screen it is called **Locker Room**, the official OrangeOS script manager (the command, package and file names stay `manage-scripts`).
 
 ## Startup Splash (Mycelium Court)
 
@@ -17,10 +17,8 @@ When `manage-scripts` starts in a terminal, it plays a 10 second animation while
 | Scope | Path | Purpose | Editable in-place? |
 | --- | --- | --- | --- |
 | Packaged | `/usr/lib/scriptsfororangeos` (`$PREFIX/lib/scriptsfororangeos` on Termux) | Internal package-managed scripts installed by `.deb` (such as `cleanup`) | Read-only (offers to copy to `~/.local/bin` to customize safely) |
-| User | `~/.local/bin` | Personal user-level scripts and customizations | Yes (`nano`) |
-| Local system | `/usr/local/bin` | Local admin system-wide scripts | Yes (`sudo nano` if not writable) |
-
-Draft blueprints are stored in `~/.incomplete_scripts` until you publish them to `/usr/local/bin`.
+| User | `~/.local/bin` | Personal user-level scripts and customizations | Yes (`nano -R`, disabled in `--pre-os` mode) |
+| Local system | `/usr/local/bin` | Local admin system-wide scripts | Yes (`sudo nano -R` if not writable, disabled in `--pre-os` mode) |
 
 ## Script Discovery Metadata
 
@@ -54,20 +52,22 @@ Press **I** on the dashboard or in a control panel to read the whole guide full-
 ## Keyboard Shortcuts
 
 - **Up/Down** or **J/K** — move through lists and menus
-- **Enter** — open the selected script's control panel or launch the blueprint wizard
-- **R** — run a live script or publish a selected draft
-- **E** — edit a custom script (or copy a packaged script to `~/.local/bin` to customize)
-- **N** — launch the new blueprint wizard
+- **Enter** — open the selected script's control panel
+- **R** — run the selected live script
+- **E** — edit a custom script in restricted `nano` (disabled in `--pre-os` mode)
 - **I** — read the selected script's instructions full-screen
+- **S** — start OrangeOS (exit Locker Room and continue boot)
+- **B** — reboot the device (with confirmation)
 - **Space** — toggle flags in the run-options screen
 - **Q** or **Esc** — quit or go back
 
 ## CLI Options & Self-Updater
 
 ```bash
-manage-scripts [--no-update-check] [--version] [--help]
+manage-scripts [--pre-os] [--no-update-check] [--version] [--help]
 ```
 
+- `--pre-os` — run in OrangeOS pre-OS admin-layer mode (implies `--no-update-check` and disables `nano` editing)
 - `--no-update-check` — skip the startup GitHub Releases check, the store update check and the instructions download
 - `--version`, `-v` — print the installed version and exit
 - `--help`, `-h` — show usage and exit

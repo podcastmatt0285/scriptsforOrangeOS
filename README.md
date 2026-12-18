@@ -2,7 +2,7 @@
 
 > **A small terminal workshop for everyday Linux maintenance and your own reusable scripts.**
 >
-> `scriptsforOrangeOS` brings together a guided system-cleanup utility and an interactive script manager. Use the manager to keep executable scripts organized, run them with optional flags, and turn new ideas into reusable Bash blueprints. Use the cleanup utility to review and carry out routine package, log, and cache maintenance.
+> `scriptsforOrangeOS` brings together a guided system-cleanup utility and an interactive script manager. Use the manager to keep executable scripts organized, run them with optional flags, and operate the OrangeOS pre-OS admin layer. Use the cleanup utility to review and carry out routine package, log, and cache maintenance.
 
 ---
 
@@ -10,7 +10,7 @@
 
 | Tool | What it does | Best for |
 | --- | --- | --- |
-| [`manage-scripts`](./manage-scripts) | Interactive terminal dashboard for finding, running, editing, and publishing custom scripts; includes a blueprint wizard ([detailed guide](./docs/manage-scripts.md)) | Building and organizing a personal collection of command-line utilities |
+| [`manage-scripts`](./manage-scripts) | Interactive terminal dashboard for finding, inspecting, and running packaged and store scripts; includes pre-OS boot controls ([detailed guide](./docs/manage-scripts.md)) | Running system utilities and operating the OrangeOS pre-OS admin layer |
 | [`cleanup`](./cleanup) | Guided five-step maintenance sequence with a preview mode ([detailed guide](./docs/cleanup.md)) | Clearing selected caches and unused packages, reviewing updates, and checking disk and memory status |
 | [`ssh-vault`](./ssh-vault-go) | Send files between your devices, lock a file with a passphrase, and give or get remote help, all encrypted and behind one passphrase ([plain guide](./ssh-vault-go/README.md)) | Moving files and working between your own devices on the same network |
 
@@ -26,9 +26,7 @@ Start the manager to open its full-screen dashboard. It discovers **executable**
 - `~/.local/bin` — user-level scripts and customizations
 - `/usr/local/bin` — local system-wide scripts
 
-The dashboard shows discovered scripts as **LIVE** and unfinished blueprints as **DRAFT**. Select an entry to inspect its description, path, size, and its instructions: the script's README when it has one, or otherwise the description, flags and usage from its own header (never its code). Press **I** to read the instructions full-screen. From the control panel you can run a script, edit custom scripts in `nano`, copy a packaged script to `~/.local/bin` to customize it safely without being overwritten on package upgrades, view its full path, or publish a draft into `/usr/local/bin`.
-
-The blueprint wizard creates drafts in `~/.incomplete_scripts`. It asks for a script name, short description, and optional command-line flags, then writes an executable Bash template with a header, color helpers, a dry-run helper, and a placeholder for your task-specific commands. Review and complete the generated script before publishing it.
+The dashboard shows discovered scripts as **LIVE**. Select an entry to inspect its description, path, size, and its instructions: the script's README when it has one, or otherwise the description, flags and usage from its own header (never its code). Press **I** to read the instructions full-screen. From the control panel you can run a script, view its full path, or (outside `--pre-os` mode) edit custom scripts in restricted `nano`.
 
 #### Script discovery metadata
 
@@ -47,10 +45,11 @@ The manager reads a few comment lines at the top of a script to discover it and 
 
 - **Up/Down** or **J/K** — move through the dashboard and menus
 - **Enter** — open the selected script or action
-- **R** — run a live script or publish a selected draft
-- **E** — edit the selected script
-- **N** — create a new blueprint
+- **R** — run a live script
+- **E** — edit the selected script (disabled in `--pre-os` mode)
 - **I** — read the selected script's instructions full-screen (scroll with Up/Down, Space and B)
+- **S** — start OrangeOS (exit the admin layer and continue boot)
+- **B** — reboot the device (with confirmation)
 - **Q** or **Esc** — quit or go back where supported
 - **Space** — toggle a flag in the run-options screen
 

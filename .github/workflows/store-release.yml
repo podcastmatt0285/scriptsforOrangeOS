@@ -130,10 +130,11 @@ jobs:
                 echo "$out is missing its manage-scripts lines." >&2
                 exit 1
               fi
+              (cd "$(dirname "$out")" && sha256sum "$(basename "$out")" > "$(basename "$out").sha256")
               if [ -n "$files" ]; then
-                files="$files"$'\n'"$out"
+                files="$files"$'\n'"$out"$'\n'"$out.sha256"
               else
-                files="$out"
+                files="$out"$'\n'"$out.sha256"
               fi
             done
           fi
